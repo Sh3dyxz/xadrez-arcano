@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Xadrez Arcano</title>
+  <link rel="icon" href="assets/pieces/wN.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <!-- Fundo animado -->
+  <div class="backdrop" aria-hidden="true">
+    <div class="backdrop__glow"></div>
+    <div class="backdrop__plane"><div class="backdrop__grid"></div></div>
+    <canvas id="motes"></canvas>
+    <div class="backdrop__vignette"></div>
+  </div>
+
+  <!-- ===================== MENU PRINCIPAL ===================== -->
+  <section class="screen is-active" id="screen-menu" data-screen="menu">
+    <div class="menu">
+      <div class="crest" aria-hidden="true">
+        <div class="crest__ring"></div>
+        <div class="crest__ring crest__ring--inner"></div>
+        <img src="assets/pieces/wN.svg" alt="" class="crest__piece">
+      </div>
+      <h1 class="title">
+        <span class="title__top">Xadrez</span>
+        <span class="title__bottom">Arcano</span>
+      </h1>
+      <p class="tagline">O jogo clássico, com segredos guardados na manga.</p>
+
+      <nav class="menu__nav">
+        <button class="menu-btn menu-btn--primary" data-goto="setup">
+          <span class="menu-btn__label">Jogar</span>
+          <span class="menu-btn__hint">Enfrente o Stockfish</span>
+        </button>
+        <button class="menu-btn" data-goto="inventory">
+          <span class="menu-btn__label">Inventário</span>
+          <span class="menu-btn__hint" id="menu-loadout-hint">Equipe seus poderes</span>
+        </button>
+        <button class="menu-btn" data-goto="options">
+          <span class="menu-btn__label">Opções</span>
+          <span class="menu-btn__hint">Som e tabuleiro</span>
+        </button>
+      </nav>
+
+      <div class="menu__loadout" id="menu-loadout" aria-label="Poderes equipados"></div>
+    </div>
+    <footer class="credits">Motor: Stockfish 19 (GPLv3) · Peças: cburnett (CC BY-SA 3.0)</footer>
+  </section>
+
+  <!-- ===================== ESCOLHA DE PARTIDA ===================== -->
+  <section class="screen" id="screen-setup" data-screen="setup">
+    <header class="screen__head">
+      <button class="back-btn" data-goto="menu" aria-label="Voltar">←</button>
+      <div>
+        <p class="eyebrow">Nova partida</p>
+        <h2 class="screen__title">Escolha seu oponente</h2>
+      </div>
+    </header>
+
+    <div class="levels" id="levels" role="radiogroup" aria-label="Dificuldade"></div>
+
+    <div class="setup-bottom">
+      <div class="setup-block">
+        <p class="eyebrow">Jogar com</p>
+        <div class="segmented" id="color-picker" role="radiogroup" aria-label="Cor">
+          <button data-color="w" role="radio"><img src="assets/pieces/wK.svg" alt=""> Brancas</button>
+          <button data-color="random" role="radio"><span class="half-king"><img src="assets/pieces/wK.svg" alt=""><img src="assets/pieces/bK.svg" alt=""></span> Sorteio</button>
+          <button data-color="b" role="radio"><img src="assets/pieces/bK.svg" alt=""> Pretas</button>
+        </div>
+      </div>
+      <div class="setup-block">
+        <p class="eyebrow">Poderes equipados <button class="link-btn" data-goto="inventory">editar</button></p>
+        <div class="mini-loadout" id="setup-loadout"></div>
+      </div>
+      <button class="cta" id="start-game">Começar partida</button>
+    </div>
+  </section>
+
+  <!-- ===================== INVENTÁRIO ===================== -->
+  <section class="screen" id="screen-inventory" data-screen="inventory">
+    <header class="screen__head">
+      <button class="back-btn" data-goto="menu" aria-label="Voltar">←</button>
+      <div>
+        <p class="eyebrow">Inventário</p>
+        <h2 class="screen__title">Seus poderes</h2>
+      </div>
+    </header>
+
+    <div class="inventory">
+      <div class="inventory__main">
+        <div class="loadout" id="loadout" aria-label="Espaços equipados"></div>
+        <p class="inventory__help">Clique num poder para ver detalhes. Equipe até <strong id="slot-count">3</strong> antes da partida — eles aparecem ao lado do tabuleiro.</p>
+        <div class="power-grid" id="power-grid"></div>
+      </div>
+      <aside class="power-detail" id="power-detail"></aside>
+    </div>
+  </section>
+
+  <!-- ===================== OPÇÕES ===================== -->
+  <section class="screen" id="screen-options" data-screen="options">
+    <header class="screen__head">
+      <button class="back-btn" data-goto="menu" aria-label="Voltar">←</button>
+      <div>
+        <p class="eyebrow">Ajustes</p>
+        <h2 class="screen__title">Opções</h2>
+      </div>
+    </header>
+    <div class="options">
+      <label class="option">
+        <span><strong>Efeitos sonoros</strong><small>Sons de lance, captura e xeque</small></span>
+        <input type="checkbox" id="opt-sound" class="toggle">
+      </label>
+      <label class="option">
+        <span><strong>Mostrar lances legais</strong><small>Marca as casas para onde a peça pode ir</small></span>
+        <input type="checkbox" id="opt-hints" class="toggle">
+      </label>
+      <label class="option">
+        <span><strong>Coordenadas</strong><small>Letras e números nas bordas do tabuleiro</small></span>
+        <input type="checkbox" id="opt-coords" class="toggle">
+      </label>
+      <div class="option">
+        <span><strong>Tema do tabuleiro</strong><small>Cores das casas</small></span>
+        <div class="theme-picker" id="theme-picker"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== PARTIDA ===================== -->
+  <section class="screen" id="screen-game" data-screen="game">
+    <div class="game">
+      <div class="game__board-col">
+        <div class="player-bar" id="bar-top">
+          <div class="avatar avatar--bot" id="bot-avatar"></div>
+          <div class="player-bar__info">
+            <strong id="bot-name">Stockfish</strong>
+            <span id="bot-sub">Nível</span>
+          </div>
+          <div class="thinking" id="thinking"><i></i><i></i><i></i></div>
+          <div class="captured" id="captured-top"></div>
+        </div>
+
+        <div class="board-wrap">
+          <div class="board" id="board">
+            <div class="board__squares" id="squares"></div>
+            <div class="board__pieces" id="pieces"></div>
+            <svg class="board__arrows" id="arrows" viewBox="0 0 8 8" aria-hidden="true"></svg>
+          </div>
+        </div>
+
+        <div class="player-bar" id="bar-bottom">
+          <div class="avatar avatar--you">Você</div>
+          <div class="player-bar__info">
+            <strong>Você</strong>
+            <span id="you-sub">Brancas</span>
+          </div>
+          <div class="captured" id="captured-bottom"></div>
+        </div>
+      </div>
+
+      <aside class="game__side">
+        <div class="panel">
+          <div class="panel__head">
+            <span class="eyebrow">Status</span>
+          </div>
+          <p class="status" id="status">Sua vez</p>
+        </div>
+
+        <div class="panel">
+          <div class="panel__head"><span class="eyebrow">Poderes</span></div>
+          <div class="power-bar" id="power-bar"></div>
+        </div>
+
+        <div class="panel panel--grow">
+          <div class="panel__head panel__head--row">
+            <span class="eyebrow">Lances</span>
+            <span class="review-tag" id="review-tag" hidden>Revendo · <b id="review-ply"></b></span>
+          </div>
+          <ol class="moves" id="moves"></ol>
+          <div class="nav-bar" id="nav-bar">
+            <button data-nav="start" title="Início (Home)">⏮</button>
+            <button data-nav="prev" title="Voltar (←)">◀</button>
+            <button data-nav="next" title="Avançar (→)">▶</button>
+            <button data-nav="end" title="Posição atual (End)">⏭</button>
+          </div>
+        </div>
+
+        <div class="game__actions">
+          <button class="ghost-btn" id="btn-flip" title="Virar tabuleiro">⇅ Virar</button>
+          <button class="ghost-btn" id="btn-resign">⚑ Desistir</button>
+          <button class="ghost-btn" id="btn-menu">☰ Menu</button>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ===================== MODAIS ===================== -->
+  <div class="modal" id="modal-promo" hidden>
+    <div class="modal__card modal__card--slim">
+      <p class="eyebrow">Promoção</p>
+      <h3>Escolha a peça</h3>
+      <div class="promo-choices" id="promo-choices"></div>
+    </div>
+  </div>
+
+  <div class="modal" id="modal-result" hidden>
+    <div class="modal__card">
+      <div class="result-crest" id="result-crest"></div>
+      <p class="eyebrow" id="result-eyebrow">Fim de jogo</p>
+      <h3 class="result-title" id="result-title">Vitória</h3>
+      <p class="result-text" id="result-text"></p>
+      <div class="modal__actions">
+        <button class="cta" id="btn-rematch">Revanche</button>
+        <button class="ghost-btn" id="btn-review">Ver tabuleiro</button>
+        <button class="ghost-btn" id="btn-result-menu">Menu</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="modal-confirm" hidden>
+    <div class="modal__card modal__card--slim">
+      <h3 id="confirm-title">Tem certeza?</h3>
+      <p class="result-text" id="confirm-text"></p>
+      <div class="modal__actions">
+        <button class="cta cta--danger" id="confirm-yes">Sim</button>
+        <button class="ghost-btn" id="confirm-no">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
