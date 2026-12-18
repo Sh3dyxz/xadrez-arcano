@@ -75,8 +75,15 @@
         </div>
       </div>
       <div class="setup-block">
-        <p class="eyebrow">Poderes equipados <button class="link-btn" data-goto="inventory">editar</button></p>
+        <p class="eyebrow">Seus poderes <button class="link-btn" data-goto="inventory">editar</button></p>
         <div class="mini-loadout" id="setup-loadout"></div>
+      </div>
+      <div class="setup-block">
+        <p class="eyebrow">Poderes do bot</p>
+        <div class="segmented" id="bot-powers-picker" role="radiogroup" aria-label="Poderes do bot">
+          <button data-bot="off" role="radio">Sem poderes</button>
+          <button data-bot="on" role="radio" title="O bot escolhe 3 poderes diferentes dos seus e só usa quando vale a pena">3 poderes</button>
+        </div>
       </div>
       <button class="cta" id="start-game">Começar partida</button>
     </div>
@@ -94,8 +101,14 @@
 
     <div class="inventory">
       <div class="inventory__main">
-        <div class="loadout" id="loadout" aria-label="Espaços equipados"></div>
-        <p class="inventory__help">Clique num poder para ver detalhes. Equipe até <strong id="slot-count">3</strong> antes da partida — eles aparecem ao lado do tabuleiro.</p>
+        <div class="budget">
+          <div class="budget__head">
+            <span><strong id="points-left">8</strong> pontos livres</span>
+            <div class="budget__meter" id="points-meter" aria-hidden="true"></div>
+          </div>
+          <div class="loadout" id="loadout" aria-label="Poderes equipados"></div>
+        </div>
+        <p class="inventory__help">Monte seu conjunto com até 8 pontos. Cada poder vale uma vez por partida, a partir do seu 6º turno.</p>
         <div class="power-grid" id="power-grid"></div>
       </div>
       <aside class="power-detail" id="power-detail"></aside>
@@ -141,6 +154,7 @@
             <strong id="bot-name">Stockfish</strong>
             <span id="bot-sub">Nível</span>
           </div>
+          <div class="foe-powers" id="bot-powers" aria-label="Poderes do bot"></div>
           <div class="thinking" id="thinking"><i></i><i></i><i></i></div>
           <div class="captured" id="captured-top"></div>
         </div>
@@ -151,6 +165,7 @@
             <div class="board__pieces" id="pieces"></div>
             <svg class="board__arrows" id="arrows" viewBox="0 0 8 8" aria-hidden="true"></svg>
           </div>
+          <div class="power-call" id="power-call" role="status" aria-live="polite"></div>
         </div>
 
         <div class="player-bar" id="bar-bottom">
@@ -174,6 +189,10 @@
         <div class="panel">
           <div class="panel__head"><span class="eyebrow">Poderes</span></div>
           <div class="power-bar" id="power-bar"></div>
+          <div class="power-hint-row">
+            <p class="power-hint" id="power-hint"></p>
+            <button class="power-cancel" id="power-cancel" title="Cancelar (Esc)" hidden>Cancelar</button>
+          </div>
         </div>
 
         <div class="panel panel--grow">

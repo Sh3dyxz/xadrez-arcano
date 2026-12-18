@@ -1,0 +1,100 @@
+// O adversário. Junta duas coisas que trabalham ao mesmo tempo:
+//  - o Stockfish do nível escolhido, que pensa no melhor lance normal;
+//  - o cérebro de poderes (brain.js), que vê se vale mais a pena usar um poder agora.
+
+import { Engine } from './engine.js';
+import { legalMoves, toUci, engineView, other } from './rules.js';
+
+const BRAIN_URL = new URL('./brain-worker.js', import.meta.url);
+/**
+ * Quantos Stockfish auxiliares o cérebro usa: metade do processador, no máximo 6, para sobrar
+ * folga. Cada um ocupa uns 130 MB; com 4 GB de memória ou menos, são no máximo 2.
+ */
+const HELPERS = Math.max(1, Math.min((navigator.deviceMemory ?? 8) > 4 ? 6 : 2, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
+
+export class Bot {
+  #engine = null;
+  #ready = null;   // promessa: Stockfish configurado para a partida atual
+  #brain = null;   // Web Worker do cérebro, ligado só quando há poderes em jogo
+  #request = 0;
+  #waiting = null; // { id, resolve } do pedido em andamento
+
+  /** Começa a carregar o Stockfish antes da hora, ainda no menu. */
+  warmUp() {
+    if (!this.#engine || this.#engine.failed) this.#engine = new Engine();
+    return this.#engine;
+  }
+
+  async prepare(level, withPowers) {
+    this.level = level;
+    this.withPowers = withPowers;
+    if (withPowers) this.#wakeBrain(); else this.#sleepBrain();
+    this.#ready = this.warmUp().configure(level);
+    await this.#ready;
+  }
+
+  /** Escolhe o turno: { power: { id, path } | null, uci, gain }. */
+  async choose(state, past) {
+    const legal = legalMoves(state);
+    const anyMove = () => toUci(legal[Math.floor(Math.random() * legal.length)]);
+    if (Math.random() < (this.level.engine.blunder ?? 0)) return { power: null, uci: anyMove(), gain: 0 };
+
+    const base = this.#normalMove(state, legal).then((uci) => uci ?? anyMove());
+    if (!this.withPowers || !this.#powersInPlay(state)) return { power: null, uci: await base, gain: 0 };
+    return (await this.#askBrain(state, past, base)) ?? { power: null, uci: await base, gain: 0 };
+  }
+
+  /** Para de pensar (o jogador desistiu ou saiu). */
+  stop() {
+    this.#engine?.stop();
+    this.#brain?.postMessage({ type: 'cancel' });
+  }
+
+  /** Lance normal escolhido pelo Stockfish do nível; null se ele falhar. */
+  async #normalMove(state, legal) {
+    try {
+      await this.#ready;
+      const view = engineView(state, { legal });
+      const uci = view.fen && await this.warmUp().bestMove(view.fen, this.level.engine.go, view.moves);
+      return legal.some((m) => toUci(m) === uci) ? uci : null;
+    } catch {
+      // o motor caiu: religa para os próximos lances
+      this.#ready = this.warmUp().configure(this.level);
+      this.#ready.catch(() => {});
+      return null;
+    }
+  }
+
+  /** Ainda há poder para o bot usar, ou poder seu com que ele deva se preocupar? */
+  #powersInPlay(state) {
+    const left = (color) => state.powers[color].some((p) => !p.used);
+    return left(state.turn) || (this.level.mind.guard && left(other(state.turn)));
+  }
+
+  #wakeBrain() {
+    if (this.#brain) return;
+    this.#brain = new Worker(BRAIN_URL, { type: 'module' });
+    this.#brain.onmessage = ({ data }) => { if (data.id === this.#waiting?.id) this.#answer(data.plan); };
+    this.#brain.onerror = () => this.#sleepBrain(); // deu erro: joga o lance normal e religa no próximo turno
+    this.#brain.postMessage({ type: 'wake', helpers: HELPERS });
+  }
+  /** Desliga o cérebro e libera a memória dos Stockfish auxiliares. */
+  #sleepBrain() { this.#brain?.terminate(); this.#brain = null; this.#answer(null); }
+  #answer(plan) { this.#waiting?.resolve(plan); this.#waiting = null; }
+
+  #askBrain(state, past, base) {
+    this.#wakeBrain();
+    const id = ++this.#request, mind = this.level.mind;
+    return new Promise((resolve) => {
+      this.#answer(null);
+      this.#waiting = { id, resolve };
+      // a repetição só olha para trás até a última captura ou lance de peão
+      this.#brain.postMessage({ type: 'think', id, state, past: past.slice(-state.half - 1), mind });
+      base.then((uci) => {
+        this.#brain?.postMessage({ type: 'base', id, uci });
+        // se o cérebro travar, o bot joga o lance normal em vez de deixar você esperando
+        setTimeout(() => { if (this.#waiting?.id === id) this.#answer(null); }, mind.time + 4000);
+      });
+    });
+  }
+}

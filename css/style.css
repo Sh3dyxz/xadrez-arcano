@@ -176,7 +176,6 @@ body.in-game .backdrop__glow { opacity: .6; }
 
 /* ---------------- Ícones de poder ---------------- */
 .p-icon {
-  --c: var(--arcane);
   width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center;
   background: radial-gradient(circle at 30% 25%, color-mix(in srgb, var(--c) 35%, transparent), color-mix(in srgb, var(--c) 8%, transparent) 70%);
   border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
@@ -184,7 +183,6 @@ body.in-game .backdrop__glow { opacity: .6; }
   flex-shrink: 0;
 }
 .p-icon svg { width: 58%; height: 58%; }
-.p-icon--empty { --c: #6b665c; background: transparent; border-style: dashed; color: #4c4840; }
 .p-icon--lg { width: 88px; height: 88px; border-radius: 22px; }
 
 /* ---------------- Seleção de nível ---------------- */
@@ -237,19 +235,6 @@ body.in-game .backdrop__glow { opacity: .6; }
 
 /* ---------------- Inventário ---------------- */
 .inventory { display: grid; grid-template-columns: 1fr 340px; gap: 28px; align-items: start; }
-.loadout { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
-.slot {
-  position: relative; display: flex; align-items: center; gap: 14px;
-  padding: 16px; border-radius: var(--radius);
-  border: 1px dashed var(--line-strong); background: rgba(0,0,0,.2);
-  min-height: 80px; transition: border-color .2s, background .2s;
-}
-.slot__num { position: absolute; top: 8px; right: 12px; font-family: var(--font-display); font-size: 11px; color: #5d584f; }
-.slot__name { font-weight: 600; color: var(--ivory); font-size: 14px; }
-.slot__sub { font-size: 12px; color: var(--muted); }
-.slot.is-filled { border-style: solid; border-color: rgba(155,140,255,.35); background: linear-gradient(135deg, rgba(155,140,255,.1), rgba(0,0,0,.15)); }
-.slot__remove { margin-left: auto; width: 28px; height: 28px; border-radius: 50%; color: var(--muted); border: 1px solid var(--line); font-size: 14px; }
-.slot__remove:hover { color: var(--danger); border-color: var(--danger); }
 .inventory__help { margin: 18px 0 18px; color: var(--muted); font-size: 13px; }
 .inventory__help strong { color: var(--gold); }
 
@@ -263,19 +248,17 @@ body.in-game .backdrop__glow { opacity: .6; }
 .power-card:hover { transform: translateY(-3px); border-color: var(--line-strong); }
 .power-card.is-focused { border-color: var(--arcane); box-shadow: 0 0 0 1px var(--arcane), 0 14px 40px -18px rgba(155,140,255,.6); }
 .power-card.is-equipped::before {
-  content: "Equipado"; position: absolute; top: 8px; left: 8px;
+  content: "✓"; position: absolute; top: 8px; left: 8px;
   font-size: 9px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase;
   color: var(--arcane-hi); background: rgba(155,140,255,.15); padding: 3px 6px; border-radius: 6px;
 }
 .power-card .p-icon { width: 56px; height: 56px; border-radius: 16px; }
 .power-card__name { font-weight: 600; color: var(--ivory); font-size: 14px; }
-.power-card__rarity { font-size: 10px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; }
 
-.rarity-comum   { --c: #9fb0c2; }
-.rarity-raro    { --c: #6fb7ff; }
-.rarity-epico   { --c: #b48cff; }
-.rarity-lendario{ --c: #f0b75a; }
-.power-card__rarity { color: var(--c); }
+.tier-1 { --c: #9fb0c2; }
+.tier-2 { --c: #6fb7ff; }
+.tier-3 { --c: #b48cff; }
+.tier-4 { --c: #f0b75a; }
 
 .power-detail {
   position: sticky; top: 0;
@@ -286,12 +269,6 @@ body.in-game .backdrop__glow { opacity: .6; }
 .power-detail__empty { margin: auto; text-align: center; color: var(--muted); font-family: var(--font-serif); font-style: italic; font-size: 18px; }
 .power-detail h3 { font-family: var(--font-display); font-size: 24px; color: var(--ivory); letter-spacing: .04em; }
 .power-detail p { line-height: 1.65; color: var(--text); font-size: 14px; }
-.power-detail .tag { align-self: flex-start; font-size: 10px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; padding: 4px 8px; border-radius: 6px; background: rgba(255,255,255,.06); color: var(--muted); }
-.power-detail .tag--soon { background: rgba(240,183,90,.12); color: #f0c77a; }
-.power-detail__stats { display: flex; gap: 10px; }
-.stat { flex: 1; padding: 10px 12px; border-radius: 10px; background: rgba(0,0,0,.25); border: 1px solid var(--line); }
-.stat small { display: block; font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
-.stat strong { font-size: 18px; color: var(--ivory); }
 .power-detail .cta { margin: auto 0 0; width: 100%; }
 
 /* ---------------- Opções ---------------- */
@@ -363,7 +340,7 @@ body.in-game .backdrop__glow { opacity: .6; }
 .player-bar__info strong { color: var(--ivory); font-weight: 600; }
 .player-bar__info span { font-size: 12px; color: var(--muted); }
 .captured { margin-left: auto; display: flex; align-items: center; min-height: 24px; }
-.captured img { width: 22px; margin-left: -7px; opacity: .9; }
+.captured img { width: 22px; margin-left: -7px; filter: drop-shadow(0 0 1px rgba(239,230,211,.9)); }
 .captured img:first-child { margin-left: 0; }
 .captured .adv { margin-left: 8px; font-size: 12px; font-weight: 700; color: var(--muted); }
 .thinking { display: flex; gap: 4px; opacity: 0; transition: opacity .2s; }
@@ -386,12 +363,6 @@ body.in-game .backdrop__glow { opacity: .6; }
   padding: 10px 6px; border-radius: 12px; background: rgba(0,0,0,.22); border: 1px solid var(--line);
   transition: border-color .2s, transform .2s, background .2s;
 }
-.power-btn:not(:disabled):hover { border-color: var(--arcane); transform: translateY(-2px); background: rgba(155,140,255,.08); }
-.power-btn:disabled { opacity: .45; cursor: default; }
-.power-btn .p-icon { width: 40px; height: 40px; }
-.power-btn span { font-size: 11px; color: var(--text); font-weight: 600; line-height: 1.2; text-align: center; }
-.power-btn--empty span { color: #5a564e; }
-.power-btn__charges { position: absolute; top: 6px; right: 7px; font-size: 10px; font-weight: 700; color: var(--arcane-hi); }
 
 .moves { list-style: none; overflow-y: auto; flex: 1; min-height: 0; max-height: calc(15 * 28px); scroll-behavior: smooth; font-variant-numeric: tabular-nums; font-size: 14px; counter-reset: none; scrollbar-width: thin; scrollbar-color: #3a3630 transparent; }
 .moves li { display: grid; grid-template-columns: 34px 1fr 1fr; padding: 4px 6px; border-radius: 6px; }
@@ -446,7 +417,6 @@ body.in-game .backdrop__glow { opacity: .6; }
   body { overflow: auto; }
   .inventory { grid-template-columns: 1fr; }
   .power-detail { position: static; min-height: 0; }
-  .loadout { grid-template-columns: 1fr; }
   #screen-game { justify-content: flex-start; padding: 12px; }
   .game { flex-direction: column; align-items: center; }
   .game { --size: min(calc(100vw - 24px), calc(100vh - 220px)); }
@@ -483,4 +453,133 @@ body.in-game .backdrop__glow { opacity: .6; }
 .sq[data-mark="yellow"]::before { background: rgba(240, 190, 40, .72) !important; }
 .board__arrows { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
 .board__arrows g { opacity: .82; }
-.board__arrows g.preview { opacity: .5; }
+
+/* ---------------- Poderes: inventário ---------------- */
+.mini-loadout { min-height: 40px; align-items: center; }
+.mini-loadout__empty, .loadout__empty { color: var(--muted); font-family: var(--font-serif); font-style: italic; font-size: 17px; }
+.budget { padding: 18px 20px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); }
+.budget__head { display: flex; align-items: center; gap: 20px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.budget__head strong { font-family: var(--font-display); font-size: 24px; color: var(--gold-hi); margin-right: 4px; }
+.budget__meter { flex: 1; display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; }
+.budget__meter i { height: 6px; border-radius: 3px; background: rgba(255,255,255,.08); transition: background .25s; }
+.budget__meter i.on { background: linear-gradient(90deg, var(--gold-lo), var(--gold)); }
+.loadout { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; min-height: 42px; }
+.chip { display: flex; align-items: center; gap: 8px; padding: 4px 12px 4px 4px; border-radius: 12px; font-size: 13px; font-weight: 600; color: var(--ivory); background: color-mix(in srgb, var(--c) 10%, transparent); border: 1px solid color-mix(in srgb, var(--c) 35%, transparent); transition: border-color .2s; }
+.chip .p-icon { width: 32px; height: 32px; border-radius: 9px; }
+.chip b { font-size: 11px; color: var(--muted); }
+.chip:hover { border-color: var(--danger); }
+.chip:hover b { color: var(--danger); }
+.power-card__cost { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; font-size: 12px; font-weight: 700; color: var(--c); border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); }
+.power-card.is-pricey { opacity: .45; }
+.turn-tag { font-size: 11px; font-weight: 600; color: var(--muted); }
+.turn-tag--free { color: #8fd6a4; }
+.power-detail__tags { display: flex; gap: 14px; align-items: center; }
+.cost { font-size: 13px; font-weight: 700; color: var(--gold); }
+.power-detail .power-detail__note { color: var(--muted); font-size: 13px; }
+.cta:disabled { filter: grayscale(.8) brightness(.6); cursor: default; transform: none; box-shadow: none; }
+
+/* ---------------- Poderes: painel da partida ---------------- */
+.power-bar:empty { display: none; }
+.power-btn[aria-disabled="true"] { opacity: .45; cursor: default; }
+.power-btn[aria-disabled="false"]:hover { border-color: var(--arcane); background: rgba(155,140,255,.08); }
+.power-btn.is-used { opacity: .28; filter: grayscale(1); }
+.power-btn.is-active { border-color: var(--arcane); background: rgba(155,140,255,.18); box-shadow: 0 0 0 1px var(--arcane); }
+.power-hint-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; min-height: 54px; }
+.power-hint { flex: 1; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.power-hint.is-active { font-size: 14px; font-weight: 600; color: var(--arcane-hi); }
+.power-cancel { padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; border: 1px solid var(--line-strong); }
+.power-cancel:hover { border-color: var(--danger); color: var(--danger); }
+.power-cancel[hidden] { display: none; }
+.moves li { grid-template-columns: 34px minmax(0, 1fr) minmax(0, 1fr); }
+.moves .m { display: flex; align-items: center; gap: 4px; max-width: 100%; }
+.moves .m span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.moves .m svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--arcane-hi); }
+.moves .m.current svg { color: #1b1408; }
+
+/* ---------------- Poderes: no tabuleiro ---------------- */
+.wall { position: absolute; left: 0; top: 0; width: 12.5%; height: 12.5%; }
+.spawning { animation: fade .25s; }
+.fading { opacity: 0; transition: opacity .2s; }
+.wall svg { position: absolute; inset: 4%; width: 92%; height: 92%; filter: drop-shadow(0 3px 3px rgba(0,0,0,.4)); }
+.sq.pw-valid::after { content: ""; position: absolute; inset: 5%; border-radius: 8px; border: 3px solid #7a66ff; background: rgba(122,102,255,.28); }
+.sq.pw-valid:hover::after { background: rgba(122,102,255,.5); }
+.sq.pw-chosen::after { content: ""; position: absolute; inset: 0; background: rgba(122,102,255,.75); }
+.board.targeting { cursor: crosshair; }
+.fx { position: absolute; inset: 4%; pointer-events: none; }
+.fx--shield { border-radius: 50%; border: 3px solid #3f9bff; background: radial-gradient(circle, transparent 45%, rgba(63,155,255,.4)); }
+.fx--trench { inset: auto 4% 3% 4%; height: 30%; border-radius: 4px; background: repeating-linear-gradient(90deg, #6d5433 0 22%, #8a6c44 22% 25%); border-top: 3px solid #b08f5f; }
+.fx--frozen { border-radius: 8px; border: 2px solid #c9f1ff; background: linear-gradient(135deg, rgba(190,236,255,.75), rgba(90,180,235,.4) 50%, rgba(200,240,255,.7)); }
+.fx-badge { position: absolute; top: 2%; right: 2%; min-width: 18px; height: 18px; padding: 0 4px; display: grid; place-items: center; border-radius: 9px; font-size: 11px; font-weight: 700; color: #fff; background: #2b6fc4; box-shadow: 0 0 0 1.5px rgba(255,255,255,.8); }
+.fx-badge--trench { background: #6d5433; }
+.fx-badge--frozen { background: #2a8fb8; }
+.fx-badge--wall { background: #4a4650; }
+
+/* Botões de poder compactos: ícone e nome lado a lado, para caber até 6 */
+.game__side .panel:not(.panel--grow) { flex-shrink: 0; }
+.power-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.power-btn { flex-direction: row; gap: 8px; padding: 5px 8px 5px 5px; min-height: 42px; }
+.power-btn .p-icon { width: 30px; height: 30px; border-radius: 8px; }
+.power-btn__name { font-size: 12px; font-weight: 600; line-height: 1.2; text-align: left; }
+.power-btn__free { order: 1; margin-left: auto; font-size: 9px; font-weight: 700; color: #8fd6a4; }
+
+/* Telas baixas: a coluna da direita usa a altura toda */
+@media (max-height: 820px) and (min-width: 981px) {
+  .game__side { padding: 0; gap: 8px; }
+  .panel { padding: 12px 16px; }
+  .panel__head { margin-bottom: 6px; }
+}
+
+/* ---------------- Poderes do bot ---------------- */
+.foe-powers { display: flex; gap: 6px; margin-left: 6px; }
+.foe-powers:empty { display: none; }
+.foe-power { position: relative; border-radius: 9px; cursor: help; }
+.foe-power .p-icon { width: 32px; height: 32px; border-radius: 9px; }
+.foe-power.is-locked .p-icon { opacity: .55; }
+.foe-power.is-used .p-icon { opacity: .28; filter: grayscale(1); }
+.foe-power.is-used::after { content: ""; position: absolute; left: 3px; right: 3px; top: 50%; height: 2px; border-radius: 1px; background: var(--muted); transform: rotate(-45deg); }
+.foe-power__tip {
+  position: absolute; left: 0; top: calc(100% + 10px); z-index: 30; width: 250px; padding: 12px 14px;
+  border-radius: 12px; text-align: left; font-size: 12.5px; line-height: 1.5; color: var(--text);
+  background: #1b1d27; border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); box-shadow: 0 24px 50px -16px #000;
+  opacity: 0; visibility: hidden; transform: translateY(-4px); transition: opacity .15s, transform .2s var(--ease), visibility 0s .15s;
+}
+.foe-power:hover .foe-power__tip, .foe-power:focus-visible .foe-power__tip { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+.foe-power__tip strong { display: block; font-size: 14px; color: var(--ivory); }
+.foe-power__tip em { display: block; margin-bottom: 6px; font-style: normal; font-size: 11px; font-weight: 600; color: color-mix(in srgb, var(--c) 70%, white); }
+
+/* faixa "O bot usou ..." sobre a borda de cima do tabuleiro */
+.board-wrap { position: relative; }
+.power-call {
+  position: absolute; left: 50%; top: 0; z-index: 20; display: flex; align-items: center; gap: 14px; white-space: nowrap;
+  padding: 10px 24px 10px 12px; border-radius: 18px; pointer-events: none;
+  background: linear-gradient(180deg, #23212f, #14131b); border: 1px solid color-mix(in srgb, var(--c, #fff) 60%, transparent);
+  box-shadow: 0 24px 60px -14px #000, 0 0 46px -8px color-mix(in srgb, var(--c, #fff) 55%, transparent);
+  opacity: 0; transform: translate(-50%, -30%) scale(.9); transition: opacity .25s, transform .4s var(--ease);
+}
+.power-call.on { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+.power-call .p-icon { width: 48px; height: 48px; border-radius: 13px; }
+.power-call span { font-size: 12px; color: var(--muted); }
+.power-call strong { display: block; font-family: var(--font-display); font-size: 21px; line-height: 1.2; letter-spacing: .04em; color: var(--ivory); }
+.pulse { position: absolute; left: 0; top: 0; width: 12.5%; height: 12.5%; }
+.pulse::after { content: ""; position: absolute; inset: 0; border-radius: 8px; border: 4px solid var(--arcane); animation: pulse .6s ease-out 3; }
+@keyframes pulse { from { opacity: 1; transform: scale(.75); } to { opacity: 0; transform: scale(1.35); } }
+
+/* Telas médias: os blocos de "Nova partida" e o botão de começar cabem em uma linha só */
+@media (min-width: 981px) and (max-width: 1420px) {
+  .setup-bottom { gap: 20px; }
+  .setup-bottom .segmented button { padding: 9px 11px; }
+  .setup-bottom .mini-loadout { gap: 6px; }
+  .setup-bottom .mini-loadout .p-icon { width: 34px; height: 34px; }
+  .setup-bottom .cta { padding-inline: 22px; }
+}
+
+/* Celular: as peças capturadas descem para uma linha própria, senão a barra fica mais larga que a tela */
+@media (max-width: 560px) {
+  .player-bar { flex-wrap: wrap; width: var(--size); height: auto; gap: 4px 10px; padding: 0; }
+  .player-bar__info { flex: 1; min-width: 0; }
+  .player-bar__info strong, .player-bar__info span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .foe-powers { margin-left: 0; }
+  .foe-power__tip { left: auto; right: 0; }
+  .captured { flex-basis: 100%; justify-content: flex-end; min-height: 20px; }
+  .captured img { width: 18px; margin-left: -5px; }
+}

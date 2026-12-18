@@ -9,7 +9,19 @@ const toggle = (map, key, color) => {
   if (map.get(key) === color) map.delete(key); else map.set(key, color);
 };
 
-export const pieceUrl =(color, type) => `assets/pieces/${color}${type.toUpperCase()}.svg`;
+export const pieceUrl = (color, type) => `assets/pieces/${color}${type.toUpperCase()}.svg`;
+
+// ---------- efeitos dos poderes no tabuleiro ----------
+const FX_LABEL = { shield: 'Escudo', trench: 'Trincheira', frozen: 'Congelada', wall: 'Muralha' };
+// left: quantos turnos ainda dura; yours: se esses turnos são seus ou do bot
+const badge = ({ kind, left, yours }) => {
+  const turns = left === 1 ? `1 turno ${yours ? 'seu' : 'do bot'}` : `${left} turnos ${yours ? 'seus' : 'do bot'}`;
+  return `<b class="fx-badge fx-badge--${kind}" title="${FX_LABEL[kind]}: ${turns}">${left}</b>`;
+};
+const WALL_SVG = '<svg viewBox="0 0 40 40"><rect x="2" y="2" width="36" height="36" rx="3" fill="#4a4650"/>'
+  + [[3, 3, 16], [21, 3, 16], [3, 12, 8], [13, 12, 14], [29, 12, 8], [3, 21, 16], [21, 21, 16], [3, 30, 8], [13, 30, 14], [29, 30, 8]]
+    .map(([x, y, w], i) => `<rect x="${x}" y="${y}" width="${w}" height="7" rx="1" fill="${['#8d8794', '#7b7583', '#99939f'][i % 3]}"/>`).join('') + '</svg>';
+const vanish = (el) => { el.classList.add('fading'); setTimeout(() => el.remove(), 220); };
 
 export class Board {
   /**
@@ -19,6 +31,9 @@ export class Board {
    *   ctl.isOwnPiece(square): boolean
    *   ctl.targets(square): Array<{to, capture}>
    *   ctl.onMove(from, to): void
+   *   ctl.onSelect(square): void   clicou numa peça sua
+   *   ctl.onTarget(square): void   clique durante a escolha de alvo de um poder
+   *   ctl.onBlocked(square): void  clique quando não é permitido jogar
    */
   constructor(el, ctl) {
     this.el = el;
@@ -28,6 +43,8 @@ export class Board {
     this.orientation = 'w';
     this.showHints = true;
     this.pieceEls = new Map(); // square -> element
+    this.wallEls = new Map();  // square -> element
+    this.targeting = null;
     this.state = { position: [], lastMove: null, check: null };
     this.selected = null;
     this.targets = [];
@@ -82,7 +99,7 @@ export class Board {
   setOrientation(color) {
     this.orientation = color;
     this.#buildSquares();
-    for (const [sq, el] of this.pieceEls) {
+    for (const [sq, el] of [...this.pieceEls, ...this.wallEls]) {
       el.style.transition = 'none';
       this.#place(el, sq);
       el.offsetWidth; // força o reflow para não animar a virada
@@ -94,63 +111,75 @@ export class Board {
 
   // ---------- peças ----------
   /**
-   * position: array [{square, type, color}]
-   * Faz um "diff" com o que já está na tela: peças que mudaram de casa deslizam,
-   * peças que sumiram somem com fade, peças novas aparecem.
+   * position: [{ id, square, type, color, fx: [{ kind, left, yours }] }]
+   * walls:    [{ square, left, yours }]
+   * Cada peça tem um id fixo: o elemento dela desliza até a casa nova, peças que
+   * sumiram somem com fade e peças novas aparecem.
    */
-  setPosition(position, { lastMove = null, check = null } = {}) {
-    this.state = { position, lastMove, check };
-    const old = new Map(this.pieceEls);
+  setPosition(position, { lastMove = null, check = null, walls = [] } = {}) {
+    this.state = { lastMove, check };
+    const old = new Map([...this.pieceEls.values()].map((el) => [el.dataset.id, el]));
     const next = new Map();
-    const pending = [];
 
-    // 1) peças que continuam exatamente na mesma casa
     for (const p of position) {
-      const el = old.get(p.square);
-      if (el && el.dataset.piece === p.color + p.type) {
-        next.set(p.square, el);
-        old.delete(p.square);
-      } else pending.push(p);
-    }
-    // 2) peças que se moveram: reaproveita o elemento mais próximo do mesmo tipo
-    for (const p of pending) {
-      let best = null, bestDist = Infinity;
-      const [tc, tr] = this.#colRow(p.square);
-      for (const [sq, el] of old) {
-        if (el.dataset.piece !== p.color + p.type) continue;
-        const [c, r] = this.#colRow(sq);
-        const dist = Math.abs(c - tc) + Math.abs(r - tr);
-        if (dist < bestDist) { best = sq; bestDist = dist; }
+      let el = old.get(String(p.id));
+      old.delete(String(p.id));
+      if (!el) {
+        el = this.#spawn('piece', p.square);
+        el.dataset.id = p.id;
       }
-      let el;
-      if (best) {
-        el = old.get(best);
-        old.delete(best);
-      } else {
-        el = document.createElement('div');
-        el.className = 'piece';
-        el.dataset.piece = p.color + p.type;
+      const look = p.color + p.type;
+      if (el.dataset.piece !== look) { // nova, ou mudou de tipo (promoção, metamorfose)
+        el.dataset.piece = look;
         el.style.backgroundImage = `url(${pieceUrl(p.color, p.type)})`;
-        el.style.transition = 'none';
-        el.style.opacity = '0';
-        this.#place(el, p.square);
-        this.piecesEl.appendChild(el);
-        el.offsetWidth;
-        el.style.transition = 'opacity .25s';
-        el.style.opacity = '1';
-        setTimeout(() => (el.style.transition = ''), 260);
       }
       el.classList.remove('dragging');
+      el.innerHTML = (p.fx ?? []).map((f) => `<span class="fx fx--${f.kind}"></span>${badge(f)}`).join('');
       this.#place(el, p.square);
       next.set(p.square, el);
     }
-    // 3) peças capturadas
-    for (const el of old.values()) {
-      el.classList.add('fading');
-      setTimeout(() => el.remove(), 220);
-    }
+    for (const el of old.values()) vanish(el);
     this.pieceEls = next;
+
+    const oldWalls = this.wallEls;
+    this.wallEls = new Map();
+    for (const w of walls) {
+      const el = oldWalls.get(w.square) ?? this.#spawn('wall', w.square);
+      oldWalls.delete(w.square);
+      el.innerHTML = `${WALL_SVG}${badge({ kind: 'wall', ...w })}`;
+      this.wallEls.set(w.square, el);
+    }
+    for (const el of oldWalls.values()) vanish(el);
+
     this.clearAnnotations();
+    this.clearSelection();
+  }
+
+  /** Cria um elemento na casa e faz ele aparecer suavemente. */
+  #spawn(cls, sq) {
+    const el = document.createElement('div');
+    el.className = cls + ' spawning';
+    this.#place(el, sq);
+    this.piecesEl.appendChild(el);
+    setTimeout(() => el.classList.remove('spawning'), 260);
+    return el;
+  }
+
+  /** Faz as casas piscarem, para você ver onde o bot usou o poder. */
+  pulse(squares) {
+    for (const sq of squares) {
+      const el = document.createElement('div');
+      el.className = 'pulse';
+      this.#place(el, sq);
+      this.piecesEl.appendChild(el);
+      setTimeout(() => el.remove(), 1900);
+    }
+  }
+
+  /** Modo "escolher alvo de um poder". valid/chosen: Sets de casas; null sai do modo. */
+  setTargeting(t) {
+    this.targeting = t;
+    this.el.classList.toggle('targeting', !!t);
     this.clearSelection();
   }
 
@@ -175,6 +204,8 @@ export class Board {
       d.classList.toggle('hint', !!t);
       d.classList.toggle('capture', !!t && t.capture);
       d.classList.remove('drop-over');
+      d.classList.toggle('pw-valid', !!this.targeting?.valid.has(sq));
+      d.classList.toggle('pw-chosen', !!this.targeting?.chosen.has(sq));
       const mark = this.marks.get(sq);
       if (mark) d.dataset.mark = mark; else delete d.dataset.mark;
     }
@@ -192,13 +223,11 @@ export class Board {
   #drawArrows() {
     if (!this.arrowsEl) return;
     let html = '';
-    for (const [key, color] of this.arrows) html += this.#arrowSvg(key.slice(0, 2), key.slice(2, 4), color, '');
-    const a = this.annot;
-    if (a && a.to !== a.from) html += this.#arrowSvg(a.from, a.to, a.color, 'preview');
+    for (const [key, color] of this.arrows) html += this.#arrowSvg(key.slice(0, 2), key.slice(2, 4), color);
     this.arrowsEl.innerHTML = html;
   }
 
-  #arrowSvg(from, to, color, cls) {
+  #arrowSvg(from, to, color) {
     const [c1, r1] = this.#colRow(from), [c2, r2] = this.#colRow(to);
     const x1 = c1 + 0.5, y1 = r1 + 0.5, x2 = c2 + 0.5, y2 = r2 + 0.5;
     const dx = Math.abs(c2 - c1), dy = Math.abs(r2 - r1);
@@ -214,7 +243,7 @@ export class Board {
     pts.push([bx, by]);
     const nx = -uy, ny = ux;
     const fill = ARROW_COLORS[color];
-    return `<g class="${cls}">
+    return `<g>
       <polyline points="${pts.map((p) => p.join(',')).join(' ')}" fill="none" stroke="${fill}" stroke-width="0.17" stroke-linejoin="round"/>
       <polygon points="${tipX},${tipY} ${bx + nx * half},${by + ny * half} ${bx - nx * half},${by - ny * half}" fill="${fill}"/>
     </g>`;
@@ -236,7 +265,7 @@ export class Board {
     // botão direito: começa uma marcação (casa colorida ou seta)
     if (e.button === 2) {
       if (this.drag) return;
-      this.annot = { from: sq, to: sq, color: annotColor(e) };
+      this.annot = { from: sq, color: annotColor(e) };
       e.preventDefault();
       return;
     }
@@ -244,6 +273,7 @@ export class Board {
     // clique normal apaga as marcações, como no Lichess
     if (this.marks.size || this.arrows.size) this.clearAnnotations();
     if (!this.ctl.canInteract()) { this.ctl.onBlocked?.(sq); return; }
+    if (this.targeting) { this.ctl.onTarget(sq); return; }
 
     // clique numa casa de destino com peça já selecionada
     if (this.selected && this.targets.some((t) => t.to === sq)) {
@@ -255,6 +285,7 @@ export class Board {
     if (this.ctl.isOwnPiece(sq)) {
       const wasSelected = this.selected === sq;
       this.select(sq);
+      this.ctl.onSelect?.(sq);
       const el = this.pieceEls.get(sq);
       if (el) {
         this.drag = { from: sq, el, x0: e.clientX, y0: e.clientY, moving: false, wasSelected };
@@ -266,11 +297,7 @@ export class Board {
   }
 
   #move(e) {
-    if (this.annot) {
-      const over = this.squareAt(e.clientX, e.clientY);
-      if (over && over !== this.annot.to) { this.annot.to = over; this.#drawArrows(); }
-      return;
-    }
+    if (this.annot) return; // a seta só aparece quando o botão direito é solto
     const d = this.drag;
     if (!d) return;
     if (!d.moving && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 4) return;
@@ -287,7 +314,8 @@ export class Board {
     if (this.annot && e.button === 2) {
       const a = this.annot;
       this.annot = null;
-      const to = this.squareAt(e.clientX, e.clientY) ?? a.to;
+      const to = this.squareAt(e.clientX, e.clientY);
+      if (!to) return; // soltou fora do tabuleiro: cancela
       if (to === a.from) toggle(this.marks, a.from, a.color);
       else toggle(this.arrows, a.from + to, a.color);
       this.#paintMarks();

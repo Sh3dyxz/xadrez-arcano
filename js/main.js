@@ -1,8 +1,13 @@
-import { Chess } from '../lib/chess.js';
-import { Engine } from './engine.js';
+import { Bot } from './bot.js';
+import { MATE } from './engine.js';
 import { Board, pieceUrl } from './board.js';
 import { LEVELS, getLevel } from './levels.js';
-import { POWERS, MAX_SLOTS, RARITY_LABEL, getPower } from './powers.js';
+import { POWERS, MAX_POINTS, getPower, totalCost } from './powers.js';
+import { powerActions, powerStatus, LOCKED_TURNS } from './power-rules.js';
+import { pickBotKit } from './power-values.js';
+import {
+  newGame, legalMoves, play, toSan, toUci, inCheck, kingSq, gameResult, isStuck, sqName, sqIdx, other,
+} from './rules.js';
 import { sfx, setSound } from './sound.js';
 
 const $ = (s) => document.querySelector(s);
@@ -15,14 +20,16 @@ const SAVE_KEY = 'xadrez-arcano:v1';
 const defaults = {
   level: 'clube',
   color: 'w',
-  loadout: [null, null, null],
+  loadout: [], // ids dos poderes equipados
+  botPowers: true, // o bot joga com 3 poderes?
   sound: true,
   hints: true,
   coords: true,
   theme: 'marfim',
 };
 const save = Object.assign({}, defaults, JSON.parse(localStorage.getItem(SAVE_KEY) || '{}'));
-save.loadout = Array.from({ length: MAX_SLOTS }, (_, i) => (getPower(save.loadout?.[i]) ? save.loadout[i] : null));
+save.loadout = [...new Set(save.loadout)].filter(getPower);
+while (totalCost(save.loadout) > MAX_POINTS) save.loadout.pop();
 const persist = () => localStorage.setItem(SAVE_KEY, JSON.stringify(save));
 
 // ======================================================
@@ -78,20 +85,21 @@ document.addEventListener('click', (e) => {
 })();
 
 // ======================================================
-// Ícones de poderes reutilizáveis
+// Poderes: ícones, menu e escolha de partida
 // ======================================================
-function powerIcon(p, extra = '') {
-  if (!p) return `<div class="p-icon p-icon--empty ${extra}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 8v8M8 12h8"/></svg></div>`;
-  return `<div class="p-icon rarity-${p.rarity} ${extra}">${p.icon}</div>`;
-}
+const powerIcon = (p, extra = '') => `<div class="p-icon tier-${p.cost} ${extra}" title="${p.name}">${p.icon}</div>`;
 const equippedPowers = () => save.loadout.map(getPower);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const pointsMeter = () => {
+  const used = totalCost(save.loadout);
+  return Array.from({ length: MAX_POINTS }, (_, i) => `<i class="${i < used ? 'on' : ''}"></i>`).join('');
+};
 
 // ---------------- Menu ----------------
 function renderMenuLoadout() {
   const eq = equippedPowers();
   $('#menu-loadout').innerHTML = eq.map((p) => powerIcon(p)).join('');
-  const n = eq.filter(Boolean).length;
-  $('#menu-loadout-hint').textContent = n ? `${n}/${MAX_SLOTS} poderes equipados` : 'Equipe seus poderes';
+  $('#menu-loadout-hint').textContent = eq.length ? plural(eq.length, 'poder equipado', 'poderes equipados') : 'Equipe seus poderes';
 }
 
 // ---------------- Escolha de partida ----------------
@@ -107,7 +115,8 @@ function renderSetup() {
       <div class="level__pips">${Array.from({ length: 6 }, (_, i) => `<i class="${i < l.pips ? 'on' : ''}"></i>`).join('')}</div>
     </button>`).join('');
   $$('#color-picker button').forEach((b) => b.classList.toggle('is-selected', b.dataset.color === save.color));
-  $('#setup-loadout').innerHTML = equippedPowers().map((p) => powerIcon(p)).join('');
+  $$('#bot-powers-picker button').forEach((b) => b.classList.toggle('is-selected', (b.dataset.bot === 'on') === save.botPowers));
+  $('#setup-loadout').innerHTML = equippedPowers().map((p) => powerIcon(p)).join('') || '<span class="mini-loadout__empty">Nenhum</span>';
 }
 $('#levels').addEventListener('click', (e) => {
   const b = e.target.closest('[data-level]');
@@ -122,71 +131,81 @@ $('#color-picker').addEventListener('click', (e) => {
   save.color = b.dataset.color; persist(); renderSetup();
 });
 
+$('#bot-powers-picker').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-bot]');
+  if (!b) return;
+  sfx.click();
+  save.botPowers = b.dataset.bot === 'on'; persist(); renderSetup();
+});
+
 // ---------------- Inventário ----------------
 let focusedPower = null;
-function renderInventory() {
-  $('#slot-count').textContent = MAX_SLOTS;
-  $('#loadout').innerHTML = save.loadout.map((id, i) => {
-    const p = getPower(id);
-    return `<div class="slot ${p ? 'is-filled' : ''}">
-      <span class="slot__num">${['I', 'II', 'III', 'IV', 'V'][i]}</span>
-      ${powerIcon(p)}
-      <div>
-        <div class="slot__name">${p ? p.name : 'Espaço vazio'}</div>
-        <div class="slot__sub">${p ? RARITY_LABEL[p.rarity] : 'Escolha um poder abaixo'}</div>
-      </div>
-      ${p ? `<button class="slot__remove" data-unequip="${i}" aria-label="Remover">✕</button>` : ''}
-    </div>`;
-  }).join('');
+const turnTag = (p) => (p.free ? '<span class="turn-tag turn-tag--free">Livre</span>' : '<span class="turn-tag">Gasta turno</span>');
+const costTag = (p) => `<span class="cost">${plural(p.cost, 'ponto', 'pontos')}</span>`;
 
-  $('#power-grid').innerHTML = POWERS.map((p) => `
-    <button class="power-card rarity-${p.rarity} ${save.loadout.includes(p.id) ? 'is-equipped' : ''} ${focusedPower === p.id ? 'is-focused' : ''}" data-power="${p.id}">
+function renderInventory() {
+  const left = MAX_POINTS - totalCost(save.loadout);
+  $('#points-left').textContent = left;
+  $('#points-meter').innerHTML = pointsMeter();
+  $('#loadout').innerHTML = equippedPowers().map((p) => `
+    <button class="chip tier-${p.cost}" data-unequip="${p.id}" title="Remover ${p.name}">
+      ${powerIcon(p)}<span>${p.name}</span><b>✕</b>
+    </button>`).join('') || '<p class="loadout__empty">Nenhum poder equipado ainda.</p>';
+
+  $('#power-grid').innerHTML = POWERS.map((p) => {
+    const equipped = save.loadout.includes(p.id);
+    const cls = [equipped && 'is-equipped', !equipped && p.cost > left && 'is-pricey', focusedPower === p.id && 'is-focused'].filter(Boolean).join(' ');
+    return `<button class="power-card tier-${p.cost} ${cls}" data-power="${p.id}">
+      <span class="power-card__cost">${p.cost}</span>
       ${powerIcon(p)}
       <span class="power-card__name">${p.name}</span>
-      <span class="power-card__rarity">${RARITY_LABEL[p.rarity]}</span>
-    </button>`).join('');
+      ${turnTag(p)}
+    </button>`;
+  }).join('');
 
   const p = getPower(focusedPower);
   const det = $('#power-detail');
   if (!p) {
-    det.innerHTML = `<p class="power-detail__empty">Selecione um poder<br>para ver seus segredos.</p>`;
+    det.innerHTML = '<p class="power-detail__empty">Selecione um poder<br>para ver seus segredos.</p>';
     return;
   }
   const equipped = save.loadout.includes(p.id);
   det.innerHTML = `
     ${powerIcon(p, 'p-icon--lg')}
-    <span class="power-card__rarity rarity-${p.rarity}">${RARITY_LABEL[p.rarity]}</span>
     <h3>${p.name}</h3>
-    ${p.implemented ? '' : '<span class="tag tag--soon">Em desenvolvimento</span>'}
+    <div class="power-detail__tags">${costTag(p)}${turnTag(p)}</div>
     <p>${p.desc}</p>
-    <div class="power-detail__stats">
-      <div class="stat"><small>Usos</small><strong>${p.charges}× por partida</strong></div>
-    </div>
-    <button class="cta" data-toggle-equip="${p.id}">${equipped ? 'Desequipar' : 'Equipar'}</button>`;
+    <p class="power-detail__note">${p.free
+      ? 'Use antes do seu lance: você ainda joga normalmente no mesmo turno.'
+      : 'Usar este poder substitui o seu lance.'}</p>
+    <button class="cta" data-toggle-equip="${p.id}" ${!equipped && p.cost > left ? 'disabled' : ''}>
+      ${equipped ? 'Desequipar' : p.cost > left ? 'Faltam pontos' : 'Equipar'}</button>`;
+}
+function toggleEquip(id) {
+  if (save.loadout.includes(id)) {
+    save.loadout = save.loadout.filter((x) => x !== id);
+    sfx.click();
+  } else if (totalCost(save.loadout) + getPower(id).cost > MAX_POINTS) {
+    toast(`${getPower(id).name} custa ${plural(getPower(id).cost, 'ponto', 'pontos')} e só ${plural(MAX_POINTS - totalCost(save.loadout), 'resta', 'restam')}.`);
+    return;
+  } else {
+    save.loadout.push(id);
+    sfx.power();
+  }
+  persist();
+  renderInventory();
 }
 $('#screen-inventory').addEventListener('click', (e) => {
   const card = e.target.closest('[data-power]');
   const un = e.target.closest('[data-unequip]');
   const tog = e.target.closest('[data-toggle-equip]');
-  if (card) { sfx.click(); focusedPower = card.dataset.power; renderInventory(); }
-  if (un) { sfx.click(); save.loadout[+un.dataset.unequip] = null; persist(); renderInventory(); }
-  if (tog) {
-    const id = tog.dataset.toggleEquip;
-    const idx = save.loadout.indexOf(id);
-    if (idx >= 0) save.loadout[idx] = null;
-    else {
-      const free = save.loadout.indexOf(null);
-      if (free < 0) { toast(`Todos os ${MAX_SLOTS} espaços estão ocupados. Remova um poder primeiro.`); return; }
-      save.loadout[free] = id;
-      sfx.power();
-    }
-    persist(); renderInventory();
+  if (card) {
+    // o segundo clique no mesmo poder equipa ou remove
+    if (focusedPower === card.dataset.power) toggleEquip(focusedPower);
+    else { sfx.click(); focusedPower = card.dataset.power; renderInventory(); }
   }
-});
-// clique duplo equipa/desequipa direto
-$('#power-grid').addEventListener('dblclick', (e) => {
-  const card = e.target.closest('[data-power]');
-  if (card) $('[data-toggle-equip]')?.click();
+  if (un) toggleEquip(un.dataset.unequip);
+  if (tog) toggleEquip(tog.dataset.toggleEquip);
 });
 
 // ---------------- Opções ----------------
@@ -219,12 +238,12 @@ $('#theme-picker').addEventListener('click', (e) => {
 // Toast / modais
 // ======================================================
 let toastTimer;
-function toast(msg) {
+function toast(msg, ms = 2600) {
   const t = $('#toast');
   t.textContent = msg;
   t.classList.add('on');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('on'), 2600);
+  toastTimer = setTimeout(() => t.classList.remove('on'), ms);
 }
 function confirmBox(title, text) {
   return new Promise((resolve) => {
@@ -241,75 +260,93 @@ function confirmBox(title, text) {
 // ======================================================
 // PARTIDA
 // ======================================================
-let engine = null;
-const chess = new Chess();
+const bot = new Bot();
 const game = {
-  token: 0,          // muda a cada partida nova; respostas antigas do bot são ignoradas
+  token: 0,            // muda a cada partida nova; respostas antigas do bot são ignoradas
   level: getLevel(save.level),
   player: 'w',
-  over: false,
+  over: true,
   thinking: false,
-  powers: [],        // [{id, charges}]
-  viewPly: null,     // null = posição atual; número = revendo o tabuleiro depois daquele lance
+  state: newGame(),    // posição atual (ver rules.js)
+  // uma "foto" por turno: { state, mark, label, power, note, capture }. A primeira é a posição inicial.
+  history: [],
+  mark: null,          // casas destacadas do último lance
+  freePower: null,     // poder livre usado neste turno, à espera do lance normal: { id, note }
+  botPower: null,      // poder que o bot acabou de usar: { id, where }
+  targeting: null,     // escolhendo alvo: { id, actions, picks }
+  viewPly: null,       // null = posição atual; número = revendo o tabuleiro depois daquele lance
 };
+const myTurn = () => !game.over && !game.thinking && game.state.turn === game.player;
 
 const board = new Board($('#board'), {
-  canInteract: () => !game.over && !game.thinking && game.viewPly === null && chess.turn() === game.player,
+  canInteract: () => myTurn() && game.viewPly === null,
   onBlocked: () => { if (game.viewPly !== null && !game.over) viewTo(Infinity); }, // clicou revendo: volta ao presente
-  isOwnPiece: (sq) => chess.get(sq)?.color === game.player,
-  targets: (sq) => chess.moves({ square: sq, verbose: true }).map((m) => ({ to: m.to, capture: !!m.captured })),
-  onMove: (from, to) => playerMove(from, to),
+  isOwnPiece: (sq) => game.state.board[sqIdx(sq)]?.color === game.player,
+  targets: (sq) => legalMoves(game.state, { from: sqIdx(sq) }).map((m) => ({ to: sqName(m.to), capture: m.capSq != null })),
+  onMove: (from, to) => playerMove(sqIdx(from), sqIdx(to)),
+  onSelect: (sq) => explainStuck(game.state.board[sqIdx(sq)]),
+  onTarget: (sq) => pickTarget(sqIdx(sq)),
 });
 applyOptions();
 
-function getEngine() {
-  if (!engine) engine = new Engine();
-  return engine;
+/** Avisa por que a peça clicada não se move. */
+function explainStuck(p) {
+  if (!p || !isStuck(p)) return;
+  toast(p.frozen ? 'Peça congelada: ela não se move neste turno.' : 'Peão na trincheira: protegido, mas preso no lugar.');
 }
 
-function boardPosition(c = chess) {
-  const out = [];
-  for (const row of c.board()) for (const p of row) if (p) out.push(p);
-  return out;
-}
-function kingInCheckSquare(c = chess) {
-  if (!c.inCheck()) return null;
-  const t = c.turn();
-  for (const row of c.board()) for (const p of row) if (p && p.type === 'k' && p.color === t) return p.square;
-  return null;
+// ---------------- Desenho ----------------
+/** Quantos turnos do adversário de quem usou o poder o efeito ainda dura, e de quem são esses turnos. */
+const lasting = (until, st) => ({
+  left: Math.ceil((until - st.turnNo + 1) / 2),
+  yours: ((until - st.turnNo) % 2 === 0 ? st.turn : other(st.turn)) === game.player,
+});
+
+function drawState(st, mark) {
+  const position = st.board.flatMap((p, i) => (p ? [{
+    id: p.id, square: sqName(i), type: p.type, color: p.color,
+    fx: ['shield', 'trench', 'frozen'].filter((k) => p[k]).map((k) => ({ kind: k, ...lasting(p[k], st) })),
+  }] : []));
+  board.setPosition(position, {
+    lastMove: mark && { from: sqName(mark.from), to: sqName(mark.to) },
+    check: inCheck(st) ? sqName(kingSq(st, st.turn)) : null,
+    walls: st.walls.map((w) => ({ square: sqName(w.sq), ...lasting(w.until, st) })),
+  });
+  renderCaptured(st);
 }
 
-function refresh(lastMove = null) {
+function refresh() {
   game.viewPly = null;
-  board.setPosition(boardPosition(), { lastMove, check: kingInCheckSquare() });
+  endTargeting();
+  drawState(game.state, game.mark);
   renderMoves();
-  renderCaptured();
   renderStatus();
+  renderPowerBar();
+  renderBotPowers();
 }
 
 // ---------------- Revendo lances passados ----------------
 // Não desfaz nada: só mostra como o tabuleiro estava depois do lance "ply".
 function viewTo(ply) {
-  const h = chess.history({ verbose: true });
-  if (!h.length) return;
-  const current = game.viewPly ?? h.length;
-  ply = Math.max(0, Math.min(h.length, ply));
+  const len = game.history.length - 1;
+  if (len < 1) return;
+  const current = game.viewPly ?? len;
+  ply = Math.max(0, Math.min(len, ply));
   if (ply === current) return;
-  if (ply === h.length) {
-    refresh(lastMoveOf());
-  } else {
+  if (ply === len) refresh();
+  else {
+    endTargeting();
     game.viewPly = ply;
-    const snap = new Chess(ply === 0 ? h[0].before : h[ply - 1].after);
-    const m = h[ply - 1];
-    board.setPosition(boardPosition(snap), { lastMove: m ? { from: m.from, to: m.to } : null, check: kingInCheckSquare(snap) });
+    drawState(game.history[ply].state, game.history[ply].mark);
     renderMoves();
+    renderStatus();
+    renderPowerBar();
   }
-  const m = h[Math.max(ply, current) - 1];
-  m?.captured ? sfx.capture() : sfx.move();
+  game.history[Math.max(ply, current)].capture ? sfx.capture() : sfx.move();
 }
 
 function navigate(where) {
-  const len = chess.history().length;
+  const len = game.history.length - 1;
   const cur = game.viewPly ?? len;
   viewTo({ start: 0, prev: cur - 1, next: cur + 1, end: len }[where]);
 }
@@ -324,176 +361,282 @@ $('#moves').addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   if (!document.body.classList.contains('in-game')) return;
   if ($$('.modal').some((m) => !m.hidden)) return;
+  if (e.key === 'Escape' && game.targeting) { cancelPower(); return; }
   const key = { ArrowLeft: 'prev', ArrowRight: 'next', ArrowUp: 'start', Home: 'start', ArrowDown: 'end', End: 'end' }[e.key];
   if (!key) return;
   e.preventDefault();
   navigate(key);
 });
 
+// ---------------- Começo da partida ----------------
 async function startGame() {
   const level = getLevel(save.level);
-  game.token++;
-  game.level = level;
-  game.player = save.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : save.color;
-  game.over = false;
-  game.thinking = false;
-  game.powers = save.loadout.map((id) => (id ? { id, charges: getPower(id).charges } : null));
-  chess.reset();
+  const token = ++game.token;
+  const player = save.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : save.color;
+  const botKit = save.botPowers ? pickBotKit(save.loadout, level) : [];
+  const state = newGame({ [player]: save.loadout, [other(player)]: botKit });
+  Object.assign(game, {
+    level, player, state, over: false, thinking: false, mark: null, freePower: null, botPower: null, targeting: null,
+    history: [{ state, mark: null }], viewPly: null,
+  });
 
   $('#bot-name').textContent = level.max ? 'Stockfish 19' : `Bot ${level.name}`;
   $('#bot-sub').textContent = `${level.name} · ${level.elo}`;
   $('#bot-avatar').innerHTML = `<img src="${pieceUrl('b', level.piece)}" alt="">`;
-  $('#you-sub').textContent = game.player === 'w' ? 'Brancas' : 'Pretas';
+  $('#you-sub').textContent = player === 'w' ? 'Brancas' : 'Pretas';
+  $('#thinking').classList.remove('on');
   $('#modal-result').hidden = true;
 
-  board.setOrientation(game.player);
   board.setPosition([]); // limpa para as peças "nascerem"
+  board.setOrientation(player);
   show('game');
-  setTimeout(() => refresh(), 120);
-  renderPowerBar();
+  refresh();
   sfx.start();
+  if (botKit.length) toast(`O bot trouxe ${botKit.map((id) => getPower(id).name).join(', ').replace(/, ([^,]*)$/, ' e $1')}.`, 4500);
 
-  const eng = getEngine();
-  const token = game.token;
   try {
-    await eng.configure(level);
-  } catch {
-    engineFailed();
-    return;
-  }
-  if (token === game.token && chess.turn() !== game.player) botMove();
-}
-
-function engineFailed() {
-  game.over = true;
-  $('#status').textContent = 'Stockfish não carregou';
-  toast('Não foi possível iniciar o Stockfish. Abra o jogo pelo arquivo Jogar.bat.');
-}
-
-function needsPromotion(from, to) {
-  const p = chess.get(from);
-  return p?.type === 'p' && (to[1] === '8' || to[1] === '1');
-}
-
-async function playerMove(from, to) {
-  let promotion;
-  if (needsPromotion(from, to)) {
-    promotion = await choosePromotion();
-    if (!promotion) { refresh(lastMoveOf()); return; }
-  }
-  let mv;
-  try { mv = chess.move({ from, to, promotion }); } catch { refresh(lastMoveOf()); return; }
-  afterMove(mv);
-  if (!game.over) botMove();
-}
-
-function lastMoveOf() {
-  const h = chess.history({ verbose: true });
-  const m = h[h.length - 1];
-  return m ? { from: m.from, to: m.to } : null;
-}
-
-function afterMove(mv) {
-  refresh({ from: mv.from, to: mv.to });
-  if (chess.inCheck()) sfx.check();
-  else if (mv.captured) sfx.capture();
-  else sfx.move();
-  checkGameOver();
-}
-
-async function botMove() {
-  const token = game.token;
-  const level = game.level;
-  game.thinking = true;
-  $('#thinking').classList.add('on');
-  renderStatus();
-
-  const t0 = performance.now();
-  let uci = null;
-  try {
-    const legal = chess.moves({ verbose: true });
-    if (level.engine.blunder && Math.random() < level.engine.blunder) {
-      const m = legal[Math.floor(Math.random() * legal.length)];
-      uci = m.from + m.to + (m.promotion || '');
-    } else {
-      uci = await getEngine().bestMove(chess.fen(), level.engine.go);
-    }
+    await bot.prepare(level, botKit.length > 0);
   } catch {
     if (token === game.token) engineFailed();
     return;
   }
-  // pausa mínima, para o lance do bot não parecer instantâneo
-  const wait = 450 - (performance.now() - t0);
-  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  if (token !== game.token || game.over) return;
-
-  game.thinking = false;
-  $('#thinking').classList.remove('on');
-  if (!uci) { checkGameOver(); return; }
-  const mv = chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
-  afterMove(mv);
+  if (token === game.token && state.turn !== player) botTurn();
 }
 
-// ---------------- Fim de jogo ----------------
-function checkGameOver() {
-  if (!chess.isGameOver()) return;
+function engineFailed() {
   game.over = true;
   game.thinking = false;
   $('#thinking').classList.remove('on');
-  let kind, title, text;
-  if (chess.isCheckmate()) {
-    const youWon = chess.turn() !== game.player;
-    kind = youWon ? 'win' : 'lose';
-    title = youWon ? 'Vitória' : 'Derrota';
-    text = youWon ? `Xeque-mate! Você venceu o nível ${game.level.name}.` : 'Xeque-mate. O bot encontrou o caminho até seu rei.';
-  } else {
-    kind = 'draw';
-    title = 'Empate';
-    if (chess.isStalemate()) text = 'Afogamento: o jogador da vez não tem lances legais e não está em xeque.';
-    else if (chess.isThreefoldRepetition()) text = 'A mesma posição se repetiu três vezes.';
-    else if (chess.isInsufficientMaterial()) text = 'Não há material suficiente para dar xeque-mate.';
-    else text = 'Regra dos 50 lances sem captura ou movimento de peão.';
+  refresh();
+  $('#status').textContent = 'Stockfish não carregou';
+  toast('Não foi possível iniciar o Stockfish. Abra o jogo pelo arquivo Jogar.bat.');
+}
+
+// ---------------- Lances ----------------
+/** Registra o fim de um turno (lance normal ou poder que gasta turno). */
+function commitTurn(state, { mark, label, power = null, note = '', capture = false }) {
+  game.state = state;
+  game.mark = mark;
+  game.freePower = null;
+  if (state.turn !== game.player) game.botPower = null; // você já respondeu ao poder do bot
+  game.history.push({ state, mark, label, power, note, capture });
+  refresh();
+  if (inCheck(state)) sfx.check();
+  else if (capture) sfx.capture();
+  else if (power && !getPower(power).free) sfx.power();
+  else sfx.move();
+  checkGameOver();
+}
+
+function commitMove(m) {
+  const st = game.state;
+  commitTurn(play(st, m), {
+    mark: { from: m.from, to: m.to },
+    label: toSan(st, m),
+    power: game.freePower?.id,
+    note: game.freePower?.note,
+    capture: m.capSq != null,
+  });
+}
+
+async function playerMove(from, to) {
+  const options = legalMoves(game.state, { from }).filter((m) => m.to === to);
+  let move = options[0];
+  if (options.length > 1) {
+    const token = game.token;
+    const type = await choosePiece(options.map((m) => m.promotion));
+    if (token !== game.token) return;
+    move = options.find((m) => m.promotion === type);
   }
-  setTimeout(() => showResult(kind, title, text), 700);
+  if (!move) { refresh(); return; }
+  commitMove(move);
+  if (!game.over) botTurn();
+}
+
+const pause = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+function setThinking(on) {
+  game.thinking = on;
+  $('#thinking').classList.toggle('on', on);
+}
+
+async function botTurn() {
+  const { token, state } = game;
+  const stale = () => token !== game.token || game.over;
+  setThinking(true);
+  renderStatus();
+  renderPowerBar();
+
+  const t0 = performance.now();
+  const plan = await bot.choose(state, game.history.map((h) => h.state));
+  await pause(450 - (performance.now() - t0)); // para o lance do bot não parecer instantâneo
+  if (stale()) return;
+
+  if (plan.power) {
+    const { id, path } = plan.power;
+    const action = powerActions(state, id).find((a) => String(a.path) === String(path));
+    game.botPower = { id, where: pathText(path) };
+    announcePower(id, path);
+    if (!getPower(id).free) setThinking(false);
+    if (applyPower(id, action, benefit(plan))) return;
+    await pause(1500); // tempo de ver o poder antes do lance
+    if (stale()) return;
+  }
+  setThinking(false);
+  commitMove(legalMoves(game.state).find((m) => toUci(m) === plan.uci));
+}
+
+/** O que o bot esperava conseguir com o poder; aparece ao passar o mouse na lista de lances. */
+function benefit({ gain, before, after }) {
+  const lost = before < -MATE / 2;
+  if (after > MATE / 2) return ' · leva ao mate';
+  if (lost) return after < -MATE / 2 ? ' · adia o mate' : ' · evita o mate';
+  const pawns = (gain / 100).toFixed(1);
+  return gain < 10 ? '' : ` · ganho estimado: ${pawns.replace('.', ',')} ${pawns >= 2 ? 'peões' : 'peão'}`;
+}
+
+/** Faixa sobre o tabuleiro: "O bot usou ...". */
+let callTimer;
+function announcePower(id, path) {
+  const p = getPower(id), el = $('#power-call');
+  el.className = `power-call tier-${p.cost} on`;
+  el.innerHTML = `<div class="p-icon">${p.icon}</div><span>O bot usou<strong>${p.name}</strong></span>`;
+  clearTimeout(callTimer);
+  callTimer = setTimeout(() => el.classList.remove('on'), 2200);
+  board.pulse(path.filter((x) => typeof x === 'number').map(sqName));
+}
+
+// ---------------- Usar poderes ----------------
+function activatePower(id) {
+  if (game.targeting?.id === id) { cancelPower(); return; }
+  if (game.over) return;
+  const status = game.thinking ? { ok: false, reason: 'Espere a sua vez.' } : powerStatus(game.state, game.player, id);
+  if (!status.ok) { toast(`${getPower(id).name}: ${status.reason}`); return; }
+  if (game.viewPly !== null) viewTo(Infinity);
+  sfx.click();
+  game.targeting = { id, actions: status.actions, picks: [] };
+  advanceTargeting();
+}
+
+/** Escolhas possíveis para o próximo passo, dado o que já foi escolhido. */
+const nextPicks = ({ actions, picks }) =>
+  new Set(actions.filter((a) => picks.every((x, i) => a.path[i] === x)).map((a) => a.path[picks.length]));
+
+async function advanceTargeting() {
+  const t = game.targeting;
+  const done = t.actions.find((a) => a.path.length === t.picks.length && a.path.every((x, i) => x === t.picks[i]));
+  if (done) { executePower(t.id, done); return; }
+
+  const options = nextPicks(t);
+  const onBoard = [...options].filter((x) => typeof x === 'number');
+  board.setTargeting({ valid: new Set(onBoard.map(sqName)), chosen: new Set(t.picks.map(sqName)) });
+  renderPowerBar();
+  if (onBoard.length) return;
+
+  // passo que não é uma casa: escolher a peça da promoção
+  const type = await choosePiece([...options]);
+  if (game.targeting !== t) return;
+  if (type) t.picks.push(type); else t.picks = [];
+  advanceTargeting();
+}
+
+function pickTarget(i) {
+  const t = game.targeting;
+  if (nextPicks(t).has(i)) t.picks.push(i);
+  else if (t.picks.includes(i)) t.picks = [];                                    // clicou de novo: volta um passo
+  else if (nextPicks({ actions: t.actions, picks: [] }).has(i)) t.picks = [i];  // trocou a primeira escolha
+  else return;
+  sfx.click();
+  advanceTargeting();
+}
+
+const pathText = (path) => path.map((x) => (typeof x === 'number' ? sqName(x) : { n: 'cavalo', b: 'bispo' }[x])).join(' → ');
+
+/** Aplica um poder, seu ou do bot. Retorna true se ele gastou o turno. */
+function applyPower(id, action, extra = '') {
+  const p = getPower(id), note = `${p.name}: ${pathText(action.path)}${extra}`;
+  if (p.free) {
+    // não gasta turno: aplica o efeito e espera o lance normal
+    game.state = action.state;
+    game.freePower = { id, note };
+    refresh();
+    sfx.power();
+    return false;
+  }
+  const lost = (st) => st.captured.w.length + st.captured.b.length;
+  commitTurn(action.state, { mark: action.mark, label: p.name, power: id, note, capture: lost(action.state) > lost(game.state) });
+  return true;
+}
+function executePower(id, action) {
+  if (applyPower(id, action) && !game.over) botTurn();
+}
+
+function endTargeting() {
+  game.targeting = null;
+  board.setTargeting(null);
+}
+function cancelPower() {
+  endTargeting();
+  renderPowerBar();
+}
+
+// ---------------- Fim de jogo ----------------
+const DRAW_TEXT = {
+  stalemate: 'Afogamento: o jogador da vez não tem lances legais e não está em xeque.',
+  repetition: 'A mesma posição se repetiu três vezes.',
+  material: 'Não há material suficiente para dar xeque-mate.',
+  fifty: 'Regra dos 50 lances sem captura ou movimento de peão.',
+};
+function checkGameOver() {
+  const result = gameResult(game.state, game.history.map((h) => h.state));
+  if (!result) return;
+  game.over = true;
+  renderStatus();
+  renderPowerBar();
+  let args;
+  if (result !== 'checkmate') args = ['draw', 'Empate', DRAW_TEXT[result]];
+  else if (game.state.turn !== game.player) args = ['win', 'Vitória', `Xeque-mate! Você venceu o nível ${game.level.name}.`];
+  else args = ['lose', 'Derrota', 'Xeque-mate. O bot encontrou o caminho até seu rei.'];
+  const token = game.token;
+  setTimeout(() => { if (token === game.token) showResult(...args); }, 700);
 }
 
 function showResult(kind, title, text) {
-  const crestPiece = kind === 'win' ? pieceUrl(game.player, 'k') : kind === 'lose' ? pieceUrl(game.player === 'w' ? 'b' : 'w', 'k') : pieceUrl('w', 'p');
+  const crestPiece = kind === 'win' ? pieceUrl(game.player, 'k') : kind === 'lose' ? pieceUrl(other(game.player), 'k') : pieceUrl('w', 'p');
   $('#result-crest').innerHTML = `<img src="${crestPiece}" alt="">`;
-  const n = Math.ceil(chess.history().length / 2);
-  $('#result-eyebrow').textContent = `${game.level.name} · ${n} ${n === 1 ? 'lance' : 'lances'}`;
+  $('#result-eyebrow').textContent = `${game.level.name} · ${plural(Math.ceil((game.history.length - 1) / 2), 'lance', 'lances')}`;
   const t = $('#result-title');
   t.textContent = title;
   t.className = 'result-title ' + (kind === 'win' ? 'win' : '');
   $('#result-text').textContent = text;
   $('#modal-result').hidden = false;
   kind === 'win' ? sfx.win() : kind === 'lose' ? sfx.lose() : sfx.click();
-  renderStatus();
 }
 
 // ---------------- Painéis ----------------
 function renderStatus() {
   const s = $('#status');
-  s.classList.remove('warn');
-  if (game.over) { s.textContent = 'Partida encerrada'; return; }
-  if (game.thinking) { s.textContent = 'O bot está pensando…'; return; }
-  if (chess.turn() === game.player) {
-    s.textContent = chess.inCheck() ? 'Você está em xeque!' : 'Sua vez';
-    if (chess.inCheck()) s.classList.add('warn');
-  } else s.textContent = 'Vez do bot';
+  const check = myTurn() && inCheck(game.state);
+  s.classList.toggle('warn', check);
+  s.textContent = game.over ? 'Partida encerrada'
+    : game.thinking ? 'O bot está pensando…'
+      : !myTurn() ? 'Vez do bot'
+        : check ? 'Você está em xeque!'
+          : game.freePower ? 'Agora faça seu lance' : 'Sua vez';
 }
 
 function renderMoves() {
-  const h = chess.history();
+  const len = game.history.length - 1;
   const ol = $('#moves');
   const reviewing = game.viewPly !== null;
-  const current = game.viewPly ?? h.length; // lance destacado
-  const cell = (j) => {
-    if (j >= h.length) return '<span class="m"></span>';
-    return `<span class="m${j + 1 === current ? ' current' : ''}" data-ply="${j + 1}">${h[j]}</span>`;
+  const current = game.viewPly ?? len; // lance destacado
+  const cell = (ply) => {
+    const h = game.history[ply];
+    if (!h) return '<span class="m"></span>';
+    const p = h.power && getPower(h.power);
+    return `<span class="m${ply === current ? ' current' : ''}${p ? ' m--power' : ''}" data-ply="${ply}" title="${h.note || ''}">${p ? p.icon : ''}<span>${h.label}</span></span>`;
   };
   let html = '';
-  for (let i = 0; i < h.length; i += 2) html += `<li><span class="n">${i / 2 + 1}.</span>${cell(i)}${cell(i + 1)}</li>`;
+  for (let ply = 1; ply <= len; ply += 2) html += `<li><span class="n">${(ply + 1) / 2}.</span>${cell(ply)}${cell(ply + 1)}</li>`;
   ol.innerHTML = html;
   if (reviewing) ol.querySelector('.current')?.scrollIntoView({ block: 'nearest' });
   else ol.scrollTop = ol.scrollHeight;
@@ -504,57 +647,77 @@ function renderMoves() {
   board.el.classList.toggle('reviewing', reviewing);
   $$('#nav-bar button').forEach((b) => {
     const back = b.dataset.nav === 'start' || b.dataset.nav === 'prev';
-    b.disabled = back ? current === 0 : current === h.length;
+    b.disabled = back ? current === 0 : current === len;
   });
 }
 
 const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
-function renderCaptured() {
-  const start = { p: 8, n: 2, b: 2, r: 2, q: 1 };
-  const count = { w: { p: 0, n: 0, b: 0, r: 0, q: 0 }, b: { p: 0, n: 0, b: 0, r: 0, q: 0 } };
-  for (const p of boardPosition()) if (p.type !== 'k') count[p.color][p.type]++;
-  const material = (c) => Object.entries(count[c]).reduce((s, [t, n]) => s + VALUE[t] * n, 0);
-  const html = (capturedColor) => {
-    let out = '';
-    for (const t of ['q', 'r', 'b', 'n', 'p']) {
-      const missing = Math.max(0, start[t] - count[capturedColor][t]);
-      for (let i = 0; i < missing; i++) out += `<img src="${pieceUrl(capturedColor, t)}" alt="">`;
-    }
-    return out;
-  };
-  const me = game.player, bot = me === 'w' ? 'b' : 'w';
+function renderCaptured(st) {
+  const me = game.player, bot = other(me);
+  const material = (c) => st.board.reduce((s, p) => s + (p?.color === c ? VALUE[p.type] : 0), 0);
+  const html = (c) => [...st.captured[c]].sort((a, b) => VALUE[b] - VALUE[a])
+    .map((t) => `<img src="${pieceUrl(c, t)}" alt="">`).join('');
   const diff = material(me) - material(bot);
-  // em baixo: peças do bot que você capturou; em cima: suas peças que o bot capturou
+  // em baixo: peças que o bot perdeu; em cima: peças que você perdeu
   $('#captured-bottom').innerHTML = html(bot) + (diff > 0 ? `<span class="adv">+${diff}</span>` : '');
   $('#captured-top').innerHTML = html(me) + (diff < 0 ? `<span class="adv">+${-diff}</span>` : '');
 }
 
 function renderPowerBar() {
-  $('#power-bar').innerHTML = game.powers.map((slot, i) => {
-    const p = slot && getPower(slot.id);
-    if (!p) return `<button class="power-btn power-btn--empty" disabled>${powerIcon(null)}<span>Vazio</span></button>`;
-    return `<button class="power-btn" data-use-power="${i}" ${slot.charges <= 0 ? 'disabled' : ''} title="${p.desc}">
-      <span class="power-btn__charges">${slot.charges}×</span>
-      ${powerIcon(p)}<span>${p.name}</span>
+  const mine = game.state.powers[game.player];
+  const t = game.targeting;
+  $('#power-bar').innerHTML = mine.map(({ id, used }) => {
+    const p = getPower(id);
+    const usable = myTurn() && powerStatus(game.state, game.player, id).ok;
+    const cls = [used && 'is-used', t?.id === id && 'is-active', p.free && 'is-free'].filter(Boolean).join(' ');
+    return `<button class="power-btn ${cls}" data-use-power="${id}" aria-disabled="${!usable}">
+      ${p.free ? '<span class="power-btn__free">Livre</span>' : ''}
+      ${powerIcon(p)}<span class="power-btn__name">${used ? 'Usado' : p.name}</span>
+    </button>`;
+  }).join('');
+  renderPowerHint();
+}
+
+/** Poderes do bot, sempre à vista na barra dele. */
+function renderBotPowers() {
+  const foe = other(game.player), locked = LOCKED_TURNS - game.state.turnsDone[foe];
+  $('#bot-powers').innerHTML = game.state.powers[foe].map(({ id, used }) => {
+    const p = getPower(id);
+    const when = used ? 'Já usado' : locked > 0 ? `Liberado no ${LOCKED_TURNS + 1}º turno dele` : 'Pode ser usado a qualquer momento';
+    return `<button class="foe-power ${used ? 'is-used' : locked > 0 ? 'is-locked' : ''}" aria-label="${p.name}: ${p.foe} ${when}.">
+      <span class="p-icon tier-${p.cost}">${p.icon}</span>
+      <span class="foe-power__tip tier-${p.cost}"><strong>${p.name}</strong><em>${when}</em>${p.foe}</span>
     </button>`;
   }).join('');
 }
+
+/** Linha de ajuda embaixo dos poderes; hoverId = poder com o mouse em cima. */
+function renderPowerHint(hoverId = null) {
+  const box = $('#power-hint'), t = game.targeting;
+  const locked = LOCKED_TURNS - game.state.turnsDone[game.player];
+  $('#power-cancel').hidden = !t;
+  box.classList.toggle('is-active', !!t);
+  if (t) box.textContent = getPower(t.id).steps[t.picks.length] + '.';
+  else if (hoverId) box.textContent = getPower(hoverId).desc;
+  else if (game.botPower && !game.over) box.textContent = `O bot usou ${getPower(game.botPower.id).name} (${game.botPower.where}). ${getPower(game.botPower.id).foe}`;
+  else if (!game.state.powers[game.player].length) box.textContent = 'Nenhum poder equipado nesta partida.';
+  else if (locked > 0) box.textContent = `Liberados no seu ${LOCKED_TURNS + 1}º turno (${locked === 1 ? 'falta' : 'faltam'} ${locked}).`;
+  else if (game.freePower && myTurn()) box.textContent = 'Poder ativado. Agora faça seu lance normal.';
+  else box.textContent = 'Um poder por turno, cada um uma vez por partida.';
+}
 $('#power-bar').addEventListener('click', (e) => {
   const b = e.target.closest('[data-use-power]');
-  if (!b) return;
-  const slot = game.powers[+b.dataset.usePower];
-  const p = getPower(slot.id);
-  sfx.power();
-  // Ponto de entrada para os poderes de verdade (a implementar juntos).
-  if (!p.implemented) { toast(`${p.name}: efeito ainda não implementado.`); return; }
+  if (b) activatePower(b.dataset.usePower);
 });
+$('#power-bar').addEventListener('mouseover', (e) => renderPowerHint(e.target.closest('[data-use-power]')?.dataset.usePower));
+$('#power-bar').addEventListener('mouseleave', () => renderPowerHint());
+$('#power-cancel').addEventListener('click', () => { sfx.click(); cancelPower(); });
 
-// ---------------- Promoção ----------------
-function choosePromotion() {
+// ---------------- Escolha de peça (promoção) ----------------
+function choosePiece(types) {
   return new Promise((resolve) => {
     const m = $('#modal-promo');
-    const box = $('#promo-choices');
-    box.innerHTML = ['q', 'r', 'b', 'n'].map((t) => `<button data-promo="${t}"><img src="${pieceUrl(game.player, t)}" alt="${t}"></button>`).join('');
+    $('#promo-choices').innerHTML = types.map((t) => `<button data-promo="${t}"><img src="${pieceUrl(game.player, t)}" alt="${t}"></button>`).join('');
     m.hidden = false;
     m.onclick = (e) => {
       const b = e.target.closest('[data-promo]');
@@ -576,7 +739,7 @@ $('#btn-resign').addEventListener('click', async () => {
   showResult('lose', 'Derrota', 'Você desistiu da partida.');
 });
 $('#btn-menu').addEventListener('click', async () => {
-  if (!game.over && chess.history().length > 0) {
+  if (!game.over && game.history.length > 1) {
     if (!(await confirmBox('Sair para o menu?', 'A partida atual será perdida.'))) return;
   }
   endByAbandon();
@@ -585,14 +748,14 @@ $('#btn-menu').addEventListener('click', async () => {
 function endByAbandon() {
   game.over = true;
   game.token++;
-  if (game.thinking) engine?.stop();
-  game.thinking = false;
-  $('#thinking').classList.remove('on');
+  if (game.thinking) bot.stop();
+  setThinking(false);
+  refresh();
 }
 $('#btn-rematch').addEventListener('click', () => startGame());
 $('#btn-review').addEventListener('click', () => { $('#modal-result').hidden = true; });
 $('#btn-result-menu').addEventListener('click', () => { $('#modal-result').hidden = true; show('menu'); });
 
 // Começa a carregar o Stockfish em segundo plano já no menu
-setTimeout(getEngine, 300);
+setTimeout(() => bot.warmUp(), 300);
 show('menu');
