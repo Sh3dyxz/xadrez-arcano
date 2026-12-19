@@ -226,7 +226,7 @@ export function warp(st) {
     if (!stays) { board[to] = { ...board[from], hasMoved: true }; board[from] = null; }
     events.push({ power: 'portal', color, id, type, from, to, stays });
   }
-  // um peão que volta com o Recuo pode sair bem na casa do en passant: aí ele não vale mais
+  // um peão mandado para trás pelo Empurrão pode sair bem na casa do en passant: aí ele não vale mais
   return { ...st, board, events, portals: st.portals.filter((o) => !used.includes(o)), ep: st.ep != null && board[st.ep] ? null : st.ep };
 }
 /** Este lance faz alguma peça atravessar um portal? */

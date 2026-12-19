@@ -127,7 +127,7 @@ export class Brain {
 
   /** Usos de poderes que vale a pena examinar, com uma nota rápida: [{ id, path, uci, state, value }]. */
   async survey(st, depth, normal, ids = readyPowers(st), hasty = false) {
-    const found = (await Promise.all(ids.map((id) => (id === 'recuo' ? this.#retreatUses(st, depth)
+    const found = (await Promise.all(ids.map((id) => (id === 'empurrao' ? this.#pushUses(st, depth)
       : [...this.#uses(st, id, normal, hasty), ...(hasty ? hastyUses(st, id, normal) : [])])))).flat();
     await Promise.all(found.map(async (o) => { o.value = await this.#glance(o, depth); }));
     return found.filter((o) => o.value > -Infinity).sort((a, b) => b.value - a.value);
@@ -145,11 +145,11 @@ export class Brain {
       return ahead && ahead.color !== st.turn;
     });
   }
-  /** Recuo: um peão volta e o bot ainda joga. Para cada peão que pode voltar, o Stockfish diz o melhor lance depois disso. */
-  async #retreatUses(st, depth) {
-    const found = await Promise.all(powerActions(st, 'recuo').map(async ({ path, state }) => {
+  /** Empurrão: um peão inimigo volta e o bot ainda joga. Para cada peão que pode ser empurrado, o Stockfish diz o melhor lance depois disso. */
+  async #pushUses(st, depth) {
+    const found = await Promise.all(powerActions(st, 'empurrao').map(async ({ path, state }) => {
       const r = await this.evaluate(state, depth + 1), move = r && legalMoves(state).find((m) => toUci(m) === r.pv[0]);
-      return move && { id: 'recuo', path, uci: toUci(move), move, between: state, state: play(state, move) };
+      return move && { id: 'empurrao', path, uci: toUci(move), move, between: state, state: play(state, move) };
     }));
     return found.filter(Boolean);
   }
@@ -307,7 +307,7 @@ export class Brain {
     const verified = async (list) => (await Promise.all(list.map((o) => this.verify(o, deep)))).filter(Boolean);
     const [plain, spent] = await Promise.all([verified(normal.filter((o, i) => i < 4 || o.uci === uci)), verified(promising)]);
     // pensando mais fundo, a melhor resposta do adversário pode ser outra: refaz os poderes que dependem dela
-    const free = await this.survey(st, deep, plain, ids.filter((id) => getPower(id).free && !['coroacao', 'recuo'].includes(id)), hasty);
+    const free = await this.survey(st, deep, plain, ids.filter((id) => getPower(id).free && !['coroacao', 'empurrao'].includes(id)), hasty);
     if (this.late || !plain.length) return rushed();
     for (const o of plain) {
       const end = past.length > 8 && gameResult(o.state, [...past, o.state]);

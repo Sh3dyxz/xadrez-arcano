@@ -23,6 +23,13 @@ export const POWERS = [
     icon: svg('<path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/>'),
   },
   {
+    id: 'recuo', name: 'Recuo', cost: 1, free: false,
+    desc: 'Um peão seu anda 1 casa para trás. Ele não pode ir para a 1ª fileira nem recupera o avanço duplo.',
+    foe: 'Um peão dele volta 1 casa.',
+    steps: ['Escolha um peão', 'Confirme a casa de trás'],
+    icon: svg('<path d="M12 4v15M6 13l6 6 6-6"/>'),
+  },
+  {
     id: 'roque', name: 'Roque Tardio', cost: 1, free: false,
     desc: 'Faz o roque mesmo que o rei ou a torre já tenham se movido. Os dois precisam estar nas casas originais, com o caminho livre e sem passar por xeque.',
     foe: 'Ele pode rocar mesmo que o rei ou a torre já tenham se movido.',
@@ -42,13 +49,6 @@ export const POWERS = [
     foe: 'Um cavalo dele anda 1 casa em linha reta, para qualquer lado. Não captura.',
     steps: ['Escolha um cavalo', 'Escolha para onde ele vai'],
     icon: svg('<path d="M5 20.5l2.5-2.2A9 9 0 0 1 4 11a8 8 0 0 1 16 0 9 9 0 0 1-3.5 7.3l2.5 2.2h-5.2v-4.3A5 5 0 0 0 16 11a4 4 0 0 0-8 0 5 5 0 0 0 2.2 5.2v4.3z"/>'),
-  },
-  {
-    id: 'recuo', name: 'Recuo', cost: 2, free: true,
-    desc: 'Um peão seu volta 1 casa, e você ainda faz o seu lance. Ele não pode ir para a 1ª fileira nem recupera o avanço duplo.',
-    foe: 'Um peão dele volta 1 casa, e ele ainda faz um lance.',
-    steps: ['Escolha um peão', 'Confirme a casa de trás'],
-    icon: svg('<path d="M12 4v15M6 13l6 6 6-6"/>'),
   },
   {
     id: 'salto', name: 'Salto', cost: 2, free: false,
@@ -123,13 +123,6 @@ export const POWERS = [
     icon: svg('<circle cx="10.5" cy="14" r="7"/><path d="M15.5 9l2-2M17.5 7c.5-2 2-2.8 3.5-2.2M10.5 10v4l2.5 1.5"/>'),
   },
   {
-    id: 'empurrao', name: 'Empurrão', cost: 2, free: false,
-    desc: 'Empurra um peão inimigo 1 casa para trás. A casa precisa estar vazia.',
-    foe: 'Ele empurra um peão seu 1 casa para trás.',
-    steps: ['Escolha um peão inimigo', 'Confirme para onde ele vai'],
-    icon: svg('<path d="M4 4v16M8 12h9M13 8l4 4-4 4"/><path d="M21 9v6"/>'),
-  },
-  {
     id: 'renascimento', name: 'Renascimento', cost: 2, free: false,
     desc: 'Um peão seu que foi capturado volta numa casa vazia da sua 2ª fileira, como novo.',
     foe: 'Um peão que você capturou volta para a 2ª fileira dele.',
@@ -177,6 +170,13 @@ export const POWERS = [
     foe: 'Duas peças vizinhas dele trocam de casa.',
     steps: ['Escolha uma peça', 'Escolha a vizinha que troca com ela'],
     icon: svg('<path d="M4 8h15l-4-4M20 16H5l4 4"/>'),
+  },
+  {
+    id: 'empurrao', name: 'Empurrão', cost: 3, free: true,
+    desc: 'Empurra um peão inimigo 1 casa para trás, e você ainda faz o seu lance. A casa precisa estar vazia.',
+    foe: 'Ele empurra um peão seu 1 casa para trás e ainda faz um lance.',
+    steps: ['Escolha um peão inimigo', 'Confirme para onde ele vai'],
+    icon: svg('<path d="M4 4v16M8 12h9M13 8l4 4-4 4"/><path d="M21 9v6"/>'),
   },
   {
     id: 'escudo', name: 'Escudo', cost: 3, free: true,

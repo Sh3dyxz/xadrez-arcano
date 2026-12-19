@@ -133,26 +133,9 @@ await test('em xeque: só poderes livres; poder pode dar xeque, mas não expõe 
 await test('Passo Lateral e Recuo: sem recuperar o avanço duplo', () => {
   const s = at('4k3/8/8/8/8/P7/1P6/4K3 w - - 0 1');
   eq(paths(s, 'passo'), ['a3-b3', 'b2-a2', 'b2-c2']); eq(paths(s, 'recuo'), ['a3-a2'], 'nunca para a 1ª fileira:');
-  const t = use(s, 'recuo', 'a3-a2'); eq([ucis(t).includes('a2a4'), ucis(t).includes('b2b4')], [false, true]);
+  const t = mv(use(s, 'recuo', 'a3-a2'), 'e8e7'); eq([ucis(t).includes('a2a4'), ucis(t).includes('b2b4')], [false, true]);
   eq(paths(at('4k3/p7/1p6/8/8/8/8/4K3 b - - 0 1'), 'recuo'), ['b6-b7'], 'pretas recuam para cima:');
   const v = engineView(t); eq([isPlain(t), v.exact, v.moves.length, legalMoves(t).length], [false, false, 8, 8], 'o Stockfish não pode contar com o avanço duplo de a2:');
-});
-await test('Recuo: não gasta o turno', () => {
-  const t = use(at('4k3/8/8/8/4P3/8/8/4K3 w - - 30 40'), 'recuo', 'e4-e3');
-  eq([t.turn, t.powerThisTurn, t.half, powerStatus(t, 'w', 'passo').ok], ['w', true, 0, false], 'ainda joga, mas sem outro poder; um peão andou, e a conta dos 50 lances recomeça:');
-  const u = mv(t, 'e1d2'); eq([u.turn, on(u, 'e3').type, on(u, 'd2').type], ['b', 'p', 'k']);
-  eq(on(mv(t, 'e3e4'), 'e4').type, 'p', 'o mesmo peão pode ir para a frente de novo:');
-});
-await test('Recuo: abre um xeque, tapa um xeque, e o próprio rei nunca termina o turno exposto', () => {
-  // o peão sai da frente da torre: o rei preto fica em xeque e ainda é a vez das brancas
-  const t = use(at('8/8/8/8/R3P2k/8/8/4K3 w - - 0 1'), 'recuo', 'e4-e3');
-  eq([inCheck(t, 'b'), engineView(t).fen, ucis(t).some((u) => u.endsWith('h4'))], [true, null, false], 'ninguém captura o rei:');
-  const u = mv(t, 'e1f2'); eq([inCheck(u), ucis(u).length > 0, ucis(u).every((x) => x.startsWith('h4'))], [true, true, true], 'as pretas respondem ao xeque:');
-  // em xeque, o peão volta para a frente da torre, e o lance seguinte é livre
-  const c = at('4k3/8/8/2P5/r5K1/8/8/8 w - - 0 1'), shut = use(c, 'recuo', 'c5-c4');
-  eq([inCheck(c), powerStatus(c, 'w', 'passo').ok, inCheck(shut), ucis(shut).includes('g4g5'), ucis(shut).includes('c4c5')], [true, false, false, true, false]);
-  // cravado na diagonal, só pode voltar porque o lance seguinte tira o rei do xeque
-  const p = use(at('4k3/8/8/7b/8/5P2/8/3K4 w - - 0 1'), 'recuo', 'f3-f2'); eq([inCheck(p), ucis(p).every((x) => x.startsWith('d1') || x === 'f2f3')], [true, true]);
 });
 await test('Roque Tardio', () => {
   eq(paths(at('4k3/8/8/8/8/8/8/R3K2R w - - 0 1'), 'roque'), ['c1', 'g1']);
@@ -204,9 +187,30 @@ await test('Muralha sumindo não deixa o rei do bot exposto', () => {
   let t = at('8/2k5/8/8/8/8/8/R3K3 w - - 0 1'); t = use(t, 'muralha', 'c3'); t = mv(mv(t, 'c7b7'), 'a1c1');
   eq([ucis(t).includes('b7c7'), ucis(t).includes('b7b6')], [false, true]);
 });
-await test('Empurrão', () => {
+await test('Empurrão: sem recuperar o avanço duplo', () => {
   const s = at('4k3/p7/1p6/8/8/8/8/4K3 w - - 0 1'); eq(paths(s, 'empurrao'), ['b6-b7']);
-  eq(ucis(use(s, 'empurrao', 'b6-b7')).includes('b7b5'), false);
+  const t = mv(use(s, 'empurrao', 'b6-b7'), 'e1e2'); eq([t.turn, ucis(t).includes('b7b5'), ucis(t).includes('a7a5')], ['b', false, true]);
+});
+await test('Empurrão: não gasta o turno', () => {
+  const t = use(at('4k3/8/8/4p3/8/P7/8/4K3 w - - 30 40'), 'empurrao', 'e5-e6');
+  eq([t.turn, t.powerThisTurn, t.half, powerStatus(t, 'w', 'passo').ok], ['w', true, 0, false], 'ainda joga, mas sem outro poder; um peão andou, e a conta dos 50 lances recomeça:');
+  const u = mv(t, 'e1d2'); eq([u.turn, on(u, 'e6').color, on(u, 'd2').type], ['b', 'b', 'k']);
+});
+await test('Empurrão: abre um xeque, tapa um xeque, e o próprio rei nunca termina o turno exposto', () => {
+  // o peão sai da frente da torre: o rei preto fica em xeque e ainda é a vez das brancas
+  const t = use(at('8/8/8/8/R3p2k/8/8/4K3 w - - 0 1'), 'empurrao', 'e4-e5');
+  eq([inCheck(t, 'b'), engineView(t).fen, ucis(t).some((u) => u.endsWith('h4'))], [true, null, false], 'ninguém captura o rei:');
+  const u = mv(t, 'e1f2'); eq([inCheck(u), ucis(u).length > 0, ucis(u).every((x) => x.startsWith('h4') || x === 'e5e4')], [true, true, true], 'as pretas respondem ao xeque:');
+  // em xeque, o peão empurrado tapa a torre, e o lance seguinte é livre
+  const c = at('4k3/8/8/8/r5K1/2p5/8/8 w - - 0 1'), shut = use(c, 'empurrao', 'c3-c4');
+  eq([inCheck(c), inCheck(shut), ucis(shut).includes('g4g5')], [true, false, true]);
+  // o peão sai da frente do bispo: pode, porque o lance seguinte tira o rei do xeque
+  const p = use(at('4k3/8/8/7b/8/5p2/8/3K4 w - - 0 1'), 'empurrao', 'f3-f4'); eq([inCheck(p), ucis(p).length > 0, ucis(p).every((x) => x.startsWith('d1'))], [true, true, true]);
+});
+await test('Empurrão e en passant: o peão empurrado só pode ser capturado onde está', () => {
+  const s = mv(at('4k3/3p4/8/4P3/8/8/8/4K3 b - - 0 1'), 'd7d5'); yes(ucis(s).includes('e5d6'), 'en passant antes do Empurrão');
+  const t = use(s, 'empurrao', 'd5-d6'); eq([t.ep, ucis(t).includes('e5d6')], [null, true]);
+  const u = mv(t, 'e5d6'); eq([on(u, 'd6').color, u.captured.b], ['w', ['p']]);
 });
 await test('Renascimento: peão novo com avanço duplo', () => {
   const s = at('4k3/8/8/8/8/8/PPP5/4K3 w - - 0 1'); eq(paths(s, 'renascimento'), []);
@@ -341,9 +345,9 @@ await test('Portal: com avanço duplo, en passant e roque', () => {
   let t = mv(gate(fen, 'e3', 'b5'), 'e2e4'); eq([t.portals.length, t.ep], [1, sqIdx('e3')], 'o avanço duplo passa por cima:');
   t = mv(t, 'd4e3'); eq([on(t, 'b5').color, on(t, 'e3'), on(t, 'e4'), t.captured.w], ['b', null, null, ['p']], 'quem captura en passant entra no portal:');
   t = mv(gate(fen, 'e4', 'b5'), 'e2e4'); eq([on(t, 'b5').type, t.ep, ucis(t).includes('d4e3')], ['p', null, false], 'quem já foi embora não é capturado:');
-  // o Recuo pode pôr um peão bem na casa do en passant
-  const s = mv(gate('4k3/3p4/8/4P3/8/4P3/8/4K3 b - - 0 1', 'e2', 'd6'), 'd7d5'); yes(ucis(s).includes('e5d6'), 'en passant antes do Recuo');
-  t = use(s, 'recuo', 'e3-e2'); eq([on(t, 'd6').color, t.ep, ucis(t).includes('e5d6')], ['w', null, false]);
+  // o Empurrão pode pôr um peão bem na casa do en passant: quem pulou por ela não é mais capturado
+  const s = mv(gate('4k3/3p4/8/p3P3/8/8/8/4K3 b - - 0 1', 'a6', 'd6'), 'd7d5'); yes(ucis(s).includes('e5d6'), 'en passant antes do Empurrão');
+  t = use(s, 'empurrao', 'a5-a6'); eq([on(t, 'd6').color, t.ep], ['b', null]); t = mv(t, 'e5d6'); eq([on(t, 'd5').color, t.captured.b], ['b', ['p']]);
   const castle = (a, b, extra = '4k3') => gate(`${extra}/8/8/8/8/8/8/4K2R w K - 0 1`, a, b);
   eq([on(mv(castle('g1', 'c4'), 'e1g1'), 'c4').type, san(castle('g1', 'c4'), 'e1g1')], ['k', 'O-O→c4']);
   t = mv(castle('f1', 'b5'), 'e1g1'); eq([on(t, 'g1').type, on(t, 'b5').type, on(t, 'f1')], ['k', 'r', null], 'a torre também:');
@@ -357,9 +361,9 @@ await test('Portal: peças que chegam por um poder também viajam, e nada nasce 
   eq(on(use(gate('4k3/8/8/8/8/8/8/4K1N1 w - - 0 1', 'g2', 'c5'), 'trote', 'g1-g2'), 'c5').type, 'n');
   const b = gate('4k3/8/8/8/8/8/P7/4K3 w - - 0 1', 'b2', 'e5'); b.captured.w = ['p']; eq([on(use(b, 'renascimento', 'b2'), 'e5').type, on(use(b, 'divisao', 'a2-b2'), 'e5').type], ['p', 'p'], 'peão novo:');
   const m = use(gate('4k3/8/8/8/8/8/PP6/4K3 w - - 0 1', 'a3', 'b3'), 'marcha', 'a2-b2'); eq([!!on(m, 'a3'), !!on(m, 'b3'), m.portals], [true, true, []], 'Marcha Dupla nas duas pontas:');
-  // Recuo: o peão volta, atravessa e ainda joga; o que houve antes do lance continua contado no turno
-  const r = use(gate('4k3/8/8/8/2P5/8/8/4K3 w - - 0 1', 'c3', 'a7'), 'recuo', 'c4-c3'); eq([r.turn, on(r, 'a7').type, ucis(r).includes('a7a8q')], ['w', 'p', true]);
-  eq(mv(r, 'a7a8q').events.map((e) => [e.power, sqName(e.to)]), [['portal', 'a7']]);
+  // Empurrão: o peão volta, atravessa, e ainda se joga; o que houve antes do lance continua contado no turno
+  const r = use(gate('4k3/8/8/2p5/8/8/8/4K3 w - - 0 1', 'c6', 'a3'), 'empurrao', 'c5-c6'); eq([r.turn, on(r, 'a3').color], ['w', 'b']);
+  eq(mv(r, 'e1d1').events.map((e) => [e.power, sqName(e.to)]), [['portal', 'a3']]);
   eq(paths(gate('4k3/8/8/8/8/8/4P3/7K w - - 0 1', 'e1', 'e5'), 'recuo'), [], 'nem por um portal o peão volta à 1ª fileira:');
 });
 await test('Bate e Volta: captura e volta', () => {
@@ -755,8 +759,8 @@ await test('bot: se o tempo acabar no meio da conta, não cai num portal às ceg
   const fen = '6k1/5ppp/8/8/8/8/R7/4K3 w - - 0 30'; eq(await hurry(duel(fen, {}), 'a2a3'), 'a2a3', 'sem portal, vale o lance do Stockfish do nível:');
   yes((await hurry(tweak(fen, (st) => open(st, 'a8', 'f8')), 'a2a8')) !== 'a2a8', 'entregou a torre'); yes(await hurry(duel(fen, {}), null), 'sem resposta do Stockfish, precisa jogar mesmo assim');
 });
-await test('bot: usa o Recuo para abrir a linha do bispo e capturar a dama no mesmo turno', async () => {
-  const d = await decide(duel('6k1/6qp/8/8/3P4/8/1B3PPP/6K1 w - - 0 30', { w: ['recuo'] })); eq([d.power, d.uci], ['recuo d4-d3', 'b2g7']);
+await test('bot: usa o Empurrão para abrir a linha do bispo e capturar a dama no mesmo turno', async () => {
+  const d = await decide(duel('6k1/6qp/8/8/3p4/8/1B3PPP/6K1 w - - 0 30', { w: ['empurrao'] })); eq([d.power, d.uci], ['empurrao d4-d5', 'b2g7']);
 });
 await test('bot: enxerga o pulo pelo seu portal', async () => {
   const fen = '6rk/6pp/p7/8/8/N7/5PPP/6K1 b - - 0 30'; // entrando em c4 e saindo em f7, o cavalo dá mate
@@ -823,7 +827,7 @@ await test('bot no Draft: não deixa o poder expirar à toa, mas não joga uma p
     yes((await decide(at(quiet, id, 11)))?.power?.startsWith(id), `${id}: deixou expirar`);
     yes((await decide(at(quiet, id, 11), { notice: 0 }))?.power?.startsWith(id), `${id}: esqueceu no último turno`);
   }
-  yes((await decide(at('6k1/5p1p/6p1/8/8/6P1/5P1P/6K1 b - - 0 30', 'recuo', 11)))?.power?.startsWith('recuo'), 'Recuo: deixou expirar');
+  yes((await decide(at('6k1/5p1p/6p1/8/8/6P1/5P1P/6K1 b - - 0 30', 'empurrao', 11)))?.power?.startsWith('empurrao'), 'Empurrão: deixou expirar');
   // a dama preta está atacada: gastar o turno com um Passo Lateral a perderia
   eq((await decide(at('6k1/5p1p/8/3q4/8/2N5/5PPP/6K1 b - - 0 30', 'passo', 11))).power, null, 'perderia a dama:');
   eq((await decide({ ...at(quiet, 'escudo', 11), draft: false })).power, null, 'no Clássico nada muda:');
@@ -1079,9 +1083,9 @@ await test('on-line: o juiz só aceita o que a regra deixa, e só na vez do conv
   eq(toUci(judge(st, 'w', { uci: 'e2e4' }).move), 'e2e4');
   for (const bad of [{ uci: 'e2e5' }, { uci: 7 }, {}, { power: { id: 'recuo', path: [12, 4] } }, { power: { id: 'portal', path: [20, 21] } }, { power: 'recuo' }, { power: { id: 'constructor' } }, { pick: 'escudo' }]) eq(judge(st, 'w', bad), null, JSON.stringify(bad));
   eq(judge(st, 'b', { uci: 'e7e5' }), null, 'fora da vez:');
-  const late = run(at('4k3/8/8/8/4P3/8/8/4K3 w - - 0 1'));
-  yes(judge(late, 'w', { power: { id: 'recuo', path: [sqIdx('e4'), sqIdx('e3')] } }).action, 'o Recuo deveria valer');
-  const after = use(late, 'recuo', 'e4-e3'); eq(judge(after, 'w', { power: { id: 'passo', path: [sqIdx('e3'), sqIdx('d3')] } }), null, 'dois poderes no mesmo turno:');
+  const late = run(at('4k3/8/8/4p3/8/P7/8/4K3 w - - 0 1'));
+  yes(judge(late, 'w', { power: { id: 'empurrao', path: [sqIdx('e5'), sqIdx('e6')] } }).action, 'o Empurrão deveria valer');
+  const after = use(late, 'empurrao', 'e5-e6'); eq(judge(after, 'w', { power: { id: 'passo', path: [sqIdx('a3'), sqIdx('b3')] } }), null, 'dois poderes no mesmo turno:');
 });
 await test('on-line: no Draft, o convidado só escolhe uma das cartas que saíram, e antes de jogar', () => {
   const st = { ...newGame(), draft: true, offer: { ids: ['escudo', 'passo', 'recuo'], lost: null } };

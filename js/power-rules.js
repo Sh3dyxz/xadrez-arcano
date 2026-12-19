@@ -59,8 +59,7 @@ const GENERATORS = {
   },
 
   recuo(st) {
-    // um peão andou: a contagem dos 50 lances recomeça
-    return own(st, 'p', free).flatMap((i) => empties(st, [step(i, 0, -forward(st.turn))]).map((t) => go({ ...st, half: 0 }, i, t)));
+    return own(st, 'p', free).flatMap((i) => empties(st, [step(i, 0, -forward(st.turn))]).map((t) => go(st, i, t)));
   },
 
   roque(st) {
@@ -118,7 +117,9 @@ const GENERATORS = {
   },
 
   empurrao(st) {
-    return foes(st, 'p').flatMap((i) => empties(st, [step(i, 0, forward(st.turn))]).map((t) => go(st, i, t)));
+    // um peão andou: a contagem dos 50 lances recomeça. E quem foi empurrado não pode mais ser capturado en passant
+    return foes(st, 'p').flatMap((i) => empties(st, [step(i, 0, forward(st.turn))])
+      .map((t) => go({ ...st, half: 0, ep: t === st.ep ? null : st.ep }, i, t)));
   },
 
   renascimento(st) {

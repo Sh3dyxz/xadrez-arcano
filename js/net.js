@@ -8,7 +8,7 @@
 import { newCode } from './rooms.js';
 
 /** Muda quando um recado muda de formato: dois navegadores com versões diferentes do jogo não se entenderiam. */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 // O hash garante que o arquivo baixado é exatamente este, venha de onde vier.
 const PEERJS = 'npm/peerjs@1.5.5/dist/peerjs.min.js', HASH = 'sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu';
