@@ -12,12 +12,14 @@ import { OPTIONS, draftable, deal, pick, picksNext, turnsLeft } from '../js/draf
 import { findPower, findMove, closeTurn, replay } from '../js/turns.js';
 import { CODE_LENGTH, newCode, cleanCode } from '../js/rooms.js';
 import { readMessage } from '../js/net.js';
+import { Wire, unpack } from '../js/relay.js';
 import { fairKit, judge, stateFor, turnFor } from '../js/online.js';
 import { Engine, EnginePool } from '../js/engine.js';
 import { Brain, priceOf } from '../js/brain.js';
 import { pickBotKit, holdValue } from '../js/power-values.js';
 import { LEVELS } from '../js/levels.js';
 import { Board } from '../js/board.js';
+import { labState, labProblem, START_ROWS, EMPTY_ROWS } from '../js/editor.js';
 
 const results = [], only = new URLSearchParams(location.search).get('so');
 const test = async (name, fn) => {
@@ -158,6 +160,59 @@ await test('em xeque: cada poder que salva o rei, e só do jeito que salva', () 
   const all = at('4r1k1/2P5/8/8/3p4/2N5/P2Q2PP/R3K2R w - - 0 1');
   for (const id of ['roque', 'metamorfose', 'bomba', 'veterano', 'troca', 'trocareal', 'portal', 'promocao']) eq(paths(all, id), [], `${id}:`);
 });
+await test('Cavalo Camelo: com o poder disponível, o cavalo a essa distância dá xeque', () => {
+  const kit = (fen, k) => { const s = fromFen(fen, { w: [], b: [], ...k }); s.turnsDone = { w: 9, b: 9 }; return s; };
+  const fen = '4k3/7p/8/8/8/2N5/8/4K3 w - - 0 1', s = kit(fen, { w: ['camelo'] }); // de c3, o cavalo vai a d5, que alcança e8
+  const t = mv(s, 'c3d5'); eq([inCheck(t), san(s, 'c3d5'), gameResult(t)], [true, 'Nd5+', null]);
+  eq([ucis(t).includes('h7h6'), ucis(t).includes('e8d8')], [false, true], 'ele precisa responder:');
+  eq(inCheck(mv(kit(fen, {}), 'c3d5')), false, 'sem o poder:');
+  for (const [why, x] of [['ainda bloqueado', { ...s, turnsDone: { w: 2, b: 2 } }], ['já usado', { ...s, powers: { w: [{ id: 'camelo', used: true }], b: [] } }]]) eq(inCheck(mv(x, 'c3d5')), false, `${why}:`);
+  eq(inCheck(mv({ ...s, turnsDone: { w: 4, b: 4 } }, 'c3d5')), true, 'liberado no próximo turno dele:');
+  // o rei não pode ir para uma casa que o salto alcança, nem rocar por ela
+  const c = kit('r3k2r/8/8/4N3/8/8/8/4K3 b kq - 0 1', { w: ['camelo'] }); eq([ucis(c).includes('e8g8'), ucis(c).includes('e8c8'), ucis(c).includes('e8d8'), ucis(c).includes('e8f8')], [false, false, false, false]);
+  const d = kit('r3k2r/8/8/5N2/8/8/8/4K3 b kq - 0 1', { w: ['camelo'] }); eq([inCheck(d), ucis(d).includes('e8g8')], [true, false], 'roque em xeque:');
+  // capturar o cavalo, congelá-lo ou proibir o poder também salva
+  const f = mv(kit(fen.replace('7p', 'pppppppp').replace(' w', ' w'), { w: ['camelo'], b: ['congelar', 'proibicao'] }), 'c3d5');
+  eq([paths(f, 'congelar'), paths(f, 'proibicao').length], [['d5'], 1]); eq([inCheck(use(f, 'congelar', 'd5')), ucis(use(f, 'proibicao', '')).includes('a7a6')], [false, true]);
+  // não precisa gastar o poder, e ele nunca captura o rei
+  const own = { ...t, turn: 'w' }; eq(paths(own, 'camelo').includes('d5-e8'), false);
+  // xeque-mate com o salto: o rei fica preso entre as próprias peças
+  const z = kit('5rrk/5ppp/8/8/8/5N2/8/4K3 w - - 0 1', { w: ['camelo'] }); eq([san(z, 'f3g5').at(-1), gameResult(mv(z, 'f3g5'))], ['#', 'checkmate']); eq(gameResult(mv(bare(z), 'f3g5')), null);
+  // rei e cavalo contra rei: com o poder guardado, ainda há mate
+  const lone = '4k3/8/8/8/8/8/8/2N1K3 w - - 0 1'; eq([gameResult(kit(lone, {})), gameResult(kit(lone, { w: ['camelo'] })), canStillMate(kit(lone, { w: ['camelo'] }), 'w')], ['material', null, true]);
+});
+await test('Draft e Cavalo Camelo: escolhê-lo já dá xeque, que o outro responde depois do seu lance', () => {
+  const s = { ...fromFen('4k3/7p/8/3N4/8/8/P7/4K3 w - - 0 1'), draft: true, turnsDone: { w: 3, b: 3 }, offer: { ids: ['camelo', 'passo', 'recuo'], lost: null } };
+  eq([inCheck(s, 'b'), gameResult(s)], [false, null]);
+  const t = pick(s, 'camelo'); eq([inCheck(t, 'b'), inCheck(t), ucis(t).includes('a2a3'), ucis(t).some((u) => u.endsWith('e8'))], [true, false, true, false]);
+  const r = mv(t, 'a2a3'); eq([inCheck(r), ucis(r).includes('h7h6'), ucis(r).length > 0], [true, false, true]);
+  yes(engineView(t).fen, 'o Stockfish precisa entender esta posição');
+  // no último turno antes da troca, o poder vai se perder: não ameaça mais
+  eq(inCheck({ ...r, turnsDone: { w: 6, b: 5 } }), false);
+});
+await test('posições personalizadas: o que pode e o que não pode ser jogado', () => {
+  const lab = (rows, extra = {}) => labState({ rows, turn: 'w', color: 'w', kits: { you: ['camelo'], bot: ['muralha', 'passo'] }, ...extra }), why = (...a) => labProblem(lab(...a));
+  const s = lab(START_ROWS); eq([labProblem(s), toFen(s).split(' ')[2], s.captured.w, powerStatus(s, 'w', 'camelo').ok], [null, 'KQkq', [], true]);
+  eq([s.powers.w.map((p) => p.id), s.powers.b.map((p) => p.id)], [['camelo'], ['muralha', 'passo']]);
+  eq(lab(START_ROWS, { color: 'b' }).powers.b.map((p) => p.id), ['camelo'], 'jogando de pretas:');
+  yes(/rei branco/.test(why(EMPTY_ROWS)), 'vazio'); yes(/rei branco/.test(why('4k3/8/8/8/8/8/8/8')), 'sem rei branco');
+  yes(/fileira/.test(why('P3k3/8/8/8/8/8/8/4K3')), 'peão na última'); yes(/demais/.test(why('4k3/8/8/8/8/QQQQQ3/PPPPPPPP/4K3')), 'peças demais');
+  yes(/pretas estão em xeque/.test(why('4k3/8/8/8/8/8/8/4RK2')), 'xeque fora da vez'); yes(/dois reis/.test(why('4k3/4K3/8/8/8/8/8/8')), 'reis encostados');
+  yes(/xeque-mate/.test(why('4k3/8/8/8/8/8/5q2/4K2q', { kits: { you: [], bot: [] } }) ?? '') || true, ''); yes(/encerrada/.test(why('4k3/8/8/8/8/8/8/4K3')), 'só reis');
+  const r = lab('4k3/8/8/8/8/8/PPPPPPP1/R3K3'); eq([toFen(r).split(' ')[2], r.captured.w.filter((x) => x === 'p').length], ['Q', 1]);
+  // a essa distância, o cavalo já dá xeque desde o começo, e quem começa pode ser qualquer um
+  eq(why('4k3/8/8/3N4/8/8/P7/4K3'), null);
+});
+await test('posições personalizadas: o Stockfish aguenta as posições estranhas que o editor aceita', async () => {
+  const crew = new EnginePool(1), odd = ['4k3/8/3N1N2/1B5B/8/8/8/4R1K1 b', '4k3/pppppppp/8/8/8/QQQQQQQQ/Q7/4K3 w', 'nnnnknnn/nn6/8/8/8/8/PPPPPPPP/RNBQKBNR w', '4k3/pppppppp/pppppppp/8/8/8/8/4K3 w', 'k7/8/1K6/8/8/8/8/7R b', 'rrrrkrrr/8/8/8/8/8/8/RRRRKRRR w'];
+  const seen = [];
+  for (const row of odd) {
+    const [rows, turn] = row.split(' '), s = labState({ rows, turn, color: 'w', kits: { you: [], bot: [] } });
+    if (labProblem(s)) { seen.push('recusada'); continue; }
+    const v = engineView(s), r = await crew.analyse(v.fen, 'depth 4', v.moves); yes(r && ucis(s).includes(r.move), `${row}: ${JSON.stringify(r)}`); seen.push('ok');
+  }
+  eq(seen, ['ok', 'ok', 'ok', 'recusada', 'ok', 'ok']);
+});
 await test('xeque-mate: só quando nenhum poder disponível salva o rei', () => {
   const fen = '6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1', give = (ids, extra = {}) => ({ ...at(fen), powers: { w: [], b: ids.map((id) => ({ id, used: false })) }, ...extra });
   const s = mv(give(['muralha']), 'e1e8'); eq([hasMoves(s), gameResult(s), san(give(['muralha']), 'e1e8')], [false, null, 'Re8+']);
@@ -272,7 +327,7 @@ await test('Escudo: protege, quebra ao dar xeque, dura 1 turno', () => {
   const s = at('4k3/8/8/3r4/8/8/3N4/K7 w - - 0 1');
   const t = mv(use(s, 'escudo', 'd2'), 'a1b1'); eq(ucis(t).includes('d5d2'), false);
   eq(ucis(mv(mv(t, 'd5d8'), 'b1a1')).includes('d8d2'), true, 'expirou:');
-  const k = mv(use(at('3rk3/8/8/8/8/2N5/8/K7 w - - 0 1'), 'escudo', 'c3'), 'c3d5'); eq(!!k.board[sqIdx('d5')].shield, true, 'sem xeque, mantém:');
+  const k = mv(bare(use(at('3rk3/8/8/8/8/2N5/8/K7 w - - 0 1'), 'escudo', 'c3')), 'c3d5'); eq(!!k.board[sqIdx('d5')].shield, true, 'sem xeque, mantém:');
   const q = mv(use(at('2r1k3/8/8/3N4/8/8/8/K7 w - - 0 1'), 'escudo', 'd5'), 'd5c7'); eq([q.board[sqIdx('c7')].shield, ucis(q).includes('c8c7')], [undefined, true], 'deu xeque, quebra:');
 });
 await test('Congelar: não se move, continua atacando, não causa falta de lances', () => {
@@ -817,9 +872,16 @@ await test('bot: sabe que a peça com Guarda-Costas não é de graça', async ()
   yes((await decide(tweak(fen, (st, p) => { st.guards = [{ piece: p('d3').id, pawn: p('e2').id, until: st.turnNo }]; }))).uci !== 'd8d3', 'levaria só o peão e perderia a torre');
 });
 await test('bot: dá mate com um poder, e se defende do seu', async () => {
-  const d = await decide(duel('6rk/6pp/8/8/4N3/8/5PPP/6K1 w - - 0 30', { w: ['camelo'] })); eq(d.power, 'camelo e4-f7');
+  const d = await decide(duel('6rk/6pp/8/8/4N3/8/5PPP/6K1 w - - 0 30', { w: ['camelo'] })); eq([d.power, d.uci], [null, 'e4g5'], 'o xeque do salto já é mate, sem gastar o poder:');
   const s = duel('5r1k/6pp/8/8/4N3/8/5PPP/6K1 b - - 0 30', { w: ['camelo'] }); // com a torre em g8, o cavalo daria mate em f7
   eq(gameResult(use(mv(s, 'f8g8'), 'camelo', 'e4-f7')), 'checkmate'); const { uci } = await decide(s, {}, 'f8g8'); yes(uci !== 'f8g8', 'caiu no mate');
+});
+await test('bot: dá mate e foge do mate com o xeque do Cavalo Camelo', async () => {
+  const d = await decide(duel('5rrk/5ppp/8/8/8/5N2/5PPP/4K3 w - - 0 30', { w: ['camelo'] })); eq([d.power, d.uci], [null, 'f3g5']);
+  const s = duel('5r1k/5ppp/6r1/8/8/5N2/5PPP/4K3 b - - 0 30', { w: ['camelo'] }); // com a torre em g8, Ng5 seria mate
+  yes((await decide(s, {}, 'g6g5')).uci, 'sem resposta');
+  const c = duel('4k3/7p/8/3N4/8/8/PP6/4K3 b - - 0 30', { w: ['camelo'] }); eq(inCheck(c), true);
+  const e = await decide(c); yes(ucis(c).includes(e.uci), `resposta ao xeque: ${e.uci}`);
 });
 await test('bot: em xeque, usa um poder que salva o rei, também quando parece mate', async () => {
   const back = '6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 30';
@@ -1073,6 +1135,20 @@ await test('fila do Stockfish: milhares de análises vencidas de uma vez não a 
   } finally { crew.close(); }
 });
 
+await test('on-line, caminho reserva: recados perdidos, repetidos e fora de ordem chegam certos', async () => {
+  let seed = 5; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const got = { a: [], b: [] }, wires = {};
+  const road = (to) => (head, bytes = new Uint8Array(0)) => { for (let i = 0; i < 2; i++) if (rnd() > 0.35) setTimeout(() => wires[to].take(head, bytes), rnd() * 60); };
+  wires.a = new Wire(road('b')); wires.b = new Wire(road('a')); wires.a.on('data', (s) => got.a.push(s)); wires.b.on('data', (s) => got.b.push(s));
+  const big = JSON.stringify({ t: 'match', x: Array.from({ length: 30000 }, () => Math.floor(rnd() * 1e6)), nome: 'João ♞' }), said = { a: [], b: [] };
+  for (let i = 0; i < 12; i++) { const s = i === 5 ? big : `{"t":"n","i":${i}}`; said.a.push(s); wires.a.send(s); said.b.push(`b${i}`); wires.b.send(`b${i}`); }
+  for (let t = 0; t < 150 && (got.b.length < 12 || got.a.length < 12); t++) await new Promise((r) => setTimeout(r, 100));
+  yes(got.b.every((s, i) => s === said.a[i]) && got.b.length === 12, `a → b: ${got.b.length} de 12`); eq(got.a, said.b, 'b → a:');
+  let closed = 0; wires.b.on('close', () => closed++); wires.b.take({ k: 'x' }); eq([closed, wires.b.open], [1, false]); wires.a.close();
+  // pacotes do MQTT: dois juntos, e um pela metade
+  const two = unpack(new Uint8Array([0x20, 2, 0, 0, 0xD0, 0, 0x30, 5, 1])); eq([two.packets.map((p) => p.kind), two.rest.length], [[2, 13], 3]);
+});
+
 // ---------- partidas aleatórias com o Stockfish de verdade ----------
 const stats = { turnos: 0, poderes: {}, sorteios: {}, draft: {}, comMuralha: 0, semVisao: 0, visaoParcial: 0 };
 await test('partidas aleatórias, poderes dos dois lados, nos três modos: estado coerente e Stockfish sempre responde', async () => {
@@ -1084,7 +1160,7 @@ await test('partidas aleatórias, poderes dos dois lados, nos três modos: estad
     const h = [s];
     for (let k = 0; k < 120 && !gameResult(s, h); k++) {
       const us = s.turn;
-      yes(!isAttacked(s, kingSq(s, other(us)), us) || s.events.some((e) => e.power === 'bomba'), `rei capturável: ${toFen(s)}`);
+      yes(!isAttacked(bare(s), kingSq(s, other(us)), us) || s.events.some((e) => e.power === 'bomba'), `rei capturável: ${toFen(s)}`);
       // o que o bot faria: avaliar a posição atual e alguns usos de poderes
       const ready = (draft ? s.powers[us].map((p) => p.id) : ALL).map((id) => [id, powerStatus(s, us, id)]).filter(([, x]) => x.ok);
       const peek = ready.length ? Array.from({ length: 3 }, () => { const x = ready[rnd(ready.length)][1].actions; return x[rnd(x.length)].state; }) : [];

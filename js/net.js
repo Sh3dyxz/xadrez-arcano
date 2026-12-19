@@ -4,11 +4,15 @@
 // O servidor gratuito do PeerJS só apresenta um navegador ao outro; depois os recados vão direto. Quem cria a sala
 // fica registrado nele com o código da sala. Quem entra se apresenta com uma chave (key): se a ligação cair,
 // a mesma chave o traz de volta para o mesmo lugar.
+//
+// Muitas redes não deixam dois navegadores se ligarem direto. Por isso a sala também atende pelo caminho reserva
+// (relay.js), e quem entra tenta os dois: fica com o direto, se ele abrir logo, ou com o reserva.
 
 import { newCode } from './rooms.js';
+import { Relay } from './relay.js';
 
 /** Muda quando um recado muda de formato: dois navegadores com versões diferentes do jogo não se entenderiam. */
-export const PROTOCOL = 3;
+export const PROTOCOL = 4;
 
 // O hash garante que o arquivo baixado é exatamente este, venha de onde vier.
 const PEERJS = 'npm/peerjs@1.5.5/dist/peerjs.min.js', HASH = 'sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu';
@@ -19,6 +23,11 @@ const BEAT = 2000;               // de quanto em quanto tempo cada lado dá sina
 const SILENCE = 8000;            // sem nenhum sinal por este tempo, a ligação caiu
 export const PATIENCE = 60000;   // quanto se espera o outro voltar
 const HELLO = 20000;             // quanto se espera o servidor, ou o outro navegador, responder
+const HEADSTART = 4000;          // quanto se espera a ligação direta antes de aceitar o caminho reserva
+const KNOCKING = 12000;          // quanto se bate na porta pelo caminho reserva
+const MISSING = 5000;            // o mesmo, quando o servidor do PeerJS já disse que a sala não existe
+/** Servidores que contam a cada navegador qual é o endereço dele na internet. Os de repasse do PeerJS não existem mais. */
+const ICE = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] };
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -52,7 +61,7 @@ function loadPeer() {
 /** Registra este navegador no servidor do PeerJS. Sem id, ele dá um qualquer. */
 function register(Peer, id) {
   return new Promise((resolve, reject) => {
-    const peer = id ? new Peer(id) : new Peer();
+    const peer = id ? new Peer(id, { config: ICE }) : new Peer({ config: ICE });
     const fail = (e) => { clearTimeout(timer); peer.destroy(); reject(explain(e)); };
     const timer = setTimeout(fail, HELLO);
     peer.once('open', () => { clearTimeout(timer); peer.off('error', fail); resolve(peer); });
@@ -81,32 +90,40 @@ export function readMessage(raw) {
  *   playing()  há uma partida em andamento? Então o lugar de quem caiu fica guardado
  */
 export class Link {
-  #peer; #conn = null; #key; #on; #timer; #seen = 0; #ticked = 0; #closed = false;
+  #peer; #relay = null; #conn = null; #key; #on; #timer; #seen = 0; #ticked = 0; #closed = false;
 
   constructor(peer, { code, hosting, on }) {
     Object.assign(this, { code, hosting, state: 'empty', deadline: 0 }); // state: 'empty', 'up' ou 'down'
     this.#peer = peer;
     this.#on = on;
     this.#key = hosting ? null : crypto.randomUUID?.() ?? newCode() + newCode() + newCode();
-    peer.on('disconnected', () => this.#rejoin(1500));
-    peer.on('error', () => {}); // quem precisa saber escuta na hora; os outros se resolvem sozinhos
-    if (hosting) peer.on('connection', (conn) => this.#greet(conn));
+    peer?.on('disconnected', () => this.#rejoin(1500));
+    peer?.on('error', () => {}); // quem precisa saber escuta na hora; os outros se resolvem sozinhos
+    if (hosting) peer?.on('connection', (conn) => this.#greet(conn));
     this.#timer = setInterval(() => this.#beat(), BEAT);
     document.addEventListener('visibilitychange', this.#wake);
     addEventListener('pagehide', this.close);
   }
 
-  /** Abre uma sala nova, com um código que ninguém está usando. */
+  /** Abre uma sala nova, com um código que ninguém está usando. Um dos dois caminhos basta. */
   static async create(on) {
-    const Peer = await loadPeer();
-    for (let tries = 0; ; tries++) {
-      const code = newCode();
-      try { return new Link(await register(Peer, PREFIX + code), { code, hosting: true, on }); } catch (e) { if (e.kind !== 'taken' || tries > 4) throw e; }
+    let peer = null, code = newCode(), error = null;
+    for (let tries = 0; !peer && tries < 5; tries++) {
+      try { peer = await register(await loadPeer(), PREFIX + code); } catch (e) {
+        error = explain(e);
+        if (error.kind !== 'taken') break;
+        code = newCode();
+      }
     }
+    const link = new Link(peer, { code, hosting: true, on });
+    const opening = Relay.host(code, (wire) => link.#greet(wire)).then((relay) => { if (link.#closed) relay.close(); else link.#relay = relay; return relay; });
+    opening.catch(() => {});
+    if (!peer && !(await opening.then((relay) => relay.ready(KNOCKING), () => false))) { link.close(); throw error; }
+    return link;
   }
   /** Entra na sala deste código. */
   static async join(code, on) {
-    const link = new Link(await register(await loadPeer()), { code, hosting: false, on });
+    const link = new Link(null, { code, hosting: false, on });
     try { await link.#dial(); } catch (e) { link.close(); throw e; }
     return link;
   }
@@ -122,7 +139,7 @@ export class Link {
     clearInterval(this.#timer);
     document.removeEventListener('visibilitychange', this.#wake);
     removeEventListener('pagehide', this.close);
-    setTimeout(() => this.#peer.destroy(), 400); // tempo de o aviso sair
+    setTimeout(() => { this.#peer?.destroy(); this.#relay?.close(); }, 400); // tempo de o aviso sair
   };
 
   // ---------- quem criou a sala ----------
@@ -155,21 +172,78 @@ export class Link {
   }
 
   // ---------- quem entra ----------
-  /** Chama o dono da sala e espera ele abrir a porta. */
-  #dial(again = false) {
+  /** O caminho direto até o dono da sala, já aberto. */
+  async #direct() {
+    if (!this.#peer || this.#peer.destroyed) {
+      const peer = await register(await loadPeer());
+      if (this.#closed) { peer.destroy(); throw new NetError('server'); }
+      this.#peer = peer;
+      peer.on('disconnected', () => this.#rejoin(1500));
+    }
+    const peer = this.#peer;
     return new Promise((resolve, reject) => {
-      const peer = this.#peer, conn = peer.connect(PREFIX + this.code, { reliable: true });
+      const conn = peer.disconnected ? null : peer.connect(PREFIX + this.code, { reliable: true });
       const done = (error) => {
         clearTimeout(timer);
-        peer.off('error', fail);
-        if (!error) { resolve(); return; }
+        peer.off('error', done);
+        if (!error) { resolve(conn); return; }
         reject(explain(error)); // antes de fechar: o fechamento também chama done, e o que vale é o primeiro motivo
         conn?.close();
       };
-      const fail = (e) => done(e), timer = setTimeout(() => done(new NetError('blocked')), HELLO);
-      peer.on('error', fail);
+      const timer = setTimeout(() => done(new NetError('blocked')), HELLO);
+      peer.on('error', done);
       if (!conn) { done(new NetError('server')); return; } // sem servidor, o PeerJS nem tenta
-      conn.on('open', () => conn.send(JSON.stringify({ t: 'hello', v: PROTOCOL, key: this.#key, again })));
+      conn.on('open', () => done());
+      conn.on('error', () => done(new NetError('blocked')));
+      conn.on('close', () => done(new NetError('blocked')));
+    });
+  }
+  /** O caminho reserva, já aberto. */
+  async #detour() {
+    this.#relay?.close();
+    const relay = this.#relay = await Relay.guest(this.code);
+    if (this.#closed) { relay.close(); throw new NetError('server'); }
+    const wire = await relay.knock(KNOCKING);
+    if (wire) return wire;
+    relay.close();
+    throw new NetError('missing');
+  }
+  /** Procura o dono da sala pelos dois caminhos ao mesmo tempo. */
+  async #reach() {
+    let won = null, why = 'server';
+    const direct = this.#direct().catch((e) => { why = explain(e).kind; return null; });
+    const detour = this.#detour().catch(() => null);
+    // quem perder a corrida se fecha, mesmo que ainda esteja abrindo
+    const finish = (conn) => {
+      won = conn;
+      direct.then((c) => { if (c !== won) c?.close(); else if (c) this.#relay?.close(); });
+      detour.then((c) => { if (c !== won) c?.close(); });
+      return conn;
+    };
+    const first = await Promise.race([direct, pause(HEADSTART).then(() => null)]);
+    if (first) return finish(first);
+    const hurry = direct.then(() => (why === 'missing' ? pause(MISSING) : new Promise(() => {}))).then(() => null); // código errado não precisa de toda a espera
+    const any = new Promise((resolve) => {
+      direct.then((c) => c && resolve(c));
+      detour.then((c) => c && resolve(c));
+      Promise.all([direct, detour]).then(() => resolve(null));
+    });
+    const conn = finish(await Promise.race([any, hurry]));
+    if (conn) return conn;
+    this.#relay?.close();
+    throw new NetError(why); // o caminho direto sabe explicar melhor o que houve
+  }
+  /** Chama o dono da sala e espera ele abrir a porta. */
+  async #dial(again = false) {
+    const conn = await this.#reach();
+    return new Promise((resolve, reject) => {
+      const done = (error) => {
+        clearTimeout(timer);
+        if (!error) { resolve(); return; }
+        reject(explain(error));
+        conn.close();
+      };
+      const timer = setTimeout(() => done(new NetError('blocked')), HELLO);
       conn.on('error', () => done(new NetError('blocked')));
       conn.on('close', () => { if (conn === this.#conn) this.#lost(); else done(new NetError('blocked')); });
       conn.on('data', (raw) => {
@@ -179,15 +253,13 @@ export class Link {
         else if (msg.t === 'welcome') { this.#conn = conn; this.#arrive(again); done(); }
         else if (msg.t === 'no') done(new NetError(['old', 'full', 'over'].includes(msg.why) ? msg.why : 'full'));
       });
+      conn.send(JSON.stringify({ t: 'hello', v: PROTOCOL, key: this.#key, again }));
     });
   }
   /** Tenta voltar para a sala até conseguir, ou até o prazo acabar (quem encerra é o #beat). */
   async #redial() {
     while (this.state === 'down' && !this.#closed) {
-      try {
-        if (this.#peer.disconnected) throw new NetError('server'); // o #rejoin está cuidando disso
-        await this.#dial(true);
-      } catch (e) {
+      try { await this.#dial(true); } catch (e) {
         if (['over', 'old', 'full'].includes(e.kind)) { this.#finish('lost'); return; }
         await pause(1200);
       }
@@ -232,7 +304,7 @@ export class Link {
   }
   /** O servidor derruba quem fica parado, e o celular corta a rede de quem troca de aplicativo: volta com o mesmo código. */
   #rejoin(ms) {
-    setTimeout(() => { if (!this.#closed && this.#peer.disconnected && !this.#peer.destroyed) this.#peer.reconnect(); }, ms);
+    setTimeout(() => { if (!this.#closed && this.#peer?.disconnected && !this.#peer.destroyed) this.#peer.reconnect(); }, ms);
   }
-  #wake = () => { if (!document.hidden) { this.#rejoin(0); this.#beat(); } };
+  #wake = () => { if (!document.hidden) { this.#rejoin(0); this.#relay?.wake(); this.#beat(); } };
 }

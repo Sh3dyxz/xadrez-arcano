@@ -9,7 +9,8 @@
 //   bomb: turno no fim do qual o peão explode
 //   veteran: true se o peão também captura (e ataca) reto para a frente
 
-import { canEscape } from './power-rules.js';
+import { canEscape, lockedTurns } from './power-rules.js';
+import { picksNext } from './draft.js';
 
 /** Modo Draft (ver draft.js): a cada quantos turnos cada jogador escolhe um poder novo. */
 export const DRAFT_TURNS = 3;
@@ -34,6 +35,8 @@ export const ORTHO = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const DIAG = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
 const ALL8 = [...ORTHO, ...DIAG];
 const KNIGHT = [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]];
+/** O salto do Cavalo Camelo: 3 casas numa direção e 1 para o lado. */
+export const CAMEL = [[3, 1], [3, -1], [-3, 1], [-3, -1], [1, 3], [1, -3], [-1, 3], [-1, -3]];
 export const SLIDES = { b: DIAG, r: ORTHO, q: ALL8 };
 
 export const neighbors = (i) => ALL8.map(([f, r]) => step(i, f, r)).filter((t) => t >= 0);
@@ -138,8 +141,23 @@ export function attacksFrom(st, i) {
 /** A casa logo à frente do Peão Veterano em i, que ele também ataca; -1 se a peça não for um. */
 const veteranHit = (st, i) => (st.board[i]?.veteran ? step(i, 0, forward(st.board[i].color)) : -1);
 
+const holds = (st, c, id) => st.powers[c].some((p) => p.id === id && !p.used);
+/** Esta cor poderá usar o Cavalo Camelo no turno dela (o atual ou o próximo)? */
+const camelReady = (st, by) => holds(st, by, 'camelo') && !lockedTurns(st, by) && !picksNext(st, by) && !st.bans.some((b) => b.color === by);
+/**
+ * O cavalo da cor "by" que alcança esta casa com o salto do Camelo; -1 se não houver. Com o poder disponível, esse
+ * salto também ataca: perto do rei, é xeque. Um cavalo congelado não salta, então não ameaça.
+ */
+export function camelFrom(st, sq, by) {
+  if (!camelReady(st, by)) return -1;
+  return CAMEL.map(([f, r]) => step(sq, f, r)).find((t) => { const p = st.board[t]; return p?.type === 'n' && p.color === by && !isStuck(p); }) ?? -1;
+}
+/** A mesma posição sem os poderes guardados: só o que as peças fazem sozinhas, que é o que o Stockfish conhece. */
+export const unarmed = (st) => ({ ...st, powers: { w: [], b: [] } });
+
 /** A casa está atacada pela cor "by"? Olha da casa para fora, até achar quem ataca. */
 export function isAttacked(st, sq, by) {
+  if (camelFrom(st, sq, by) >= 0) return true;
   const foe = (t) => (t >= 0 && st.board[t]?.color === by ? st.board[t].type : '');
   for (const [f, r] of KNIGHT) if (foe(step(sq, f, r)) === 'n') return true;
   for (const f of [-1, 1]) if (foe(step(sq, f, -forward(by))) === 'p') return true;
@@ -324,6 +342,10 @@ export function endTurn(st) {
     if (time) next.powers = { ...next.powers, [us]: [] };
   }
   if (next.guards.length) next.guards = next.guards.filter((g) => together(next, g));
+  for (const by of ['w', 'b']) { // o mesmo vale para o cavalo com escudo que dá xeque com o salto do Camelo
+    const i = camelFrom(next, kingSq(next, other(by)), by);
+    if (i >= 0 && next.board[i].shield) next.board = next.board.map((p, k) => (k === i ? { ...p, shield: undefined } : p));
+  }
   return next;
 }
 
@@ -393,18 +415,20 @@ export function positionKey(st) {
   return `${b}${st.turn}${epUsable ? st.ep : ''}|${LASTING.map((k) => (st[k].length ? JSON.stringify(st[k]) : ''))}`;
 }
 
-const holds = (st, c, id) => st.powers[c].some((p) => p.id === id && !p.used);
 /** Com um Renascimento ainda disponível, um peão pode voltar: a partida não está morta. */
 const revives = (st, c) => st.captured[c].includes('p') && holds(st, c, 'renascimento');
 /** Um portal pode mudar um bispo de cor de casa, e a Metamorfose o transforma em cavalo. */
 const reshapes = (st) => st.portals.length > 0 || ['w', 'b'].some((c) => holds(st, c, 'portal') || holds(st, c, 'metamorfose'));
+
+/** Com o Cavalo Camelo guardado, um cavalo sozinho ainda dá mate: no canto, ele ataca o rei e a casa ao lado ao mesmo tempo. */
+const leaps = (st, c) => holds(st, c, 'camelo') && st.board.some((p) => p?.type === 'n' && p.color === c);
 
 /**
  * O tempo do adversário acabou: esta cor vence? Regra da FIDE (6.9): não, se ela não tem como dar xeque-mate
  * por nenhuma sequência de lances legais, nem com a ajuda dele. Aí é empate.
  */
 export function canStillMate(st, color) {
-  if (revives(st, color)) return true;
+  if (revives(st, color) || leaps(st, color)) return true;
   const own = [], foe = [], shades = new Set();
   st.board.forEach((p, i) => {
     if (!p || p.type === 'k') return;
@@ -420,7 +444,7 @@ export function canStillMate(st, color) {
 }
 
 function insufficientMaterial(st) {
-  if (revives(st, 'w') || revives(st, 'b')) return false;
+  if (['w', 'b'].some((c) => revives(st, c) || leaps(st, c))) return false;
   const rest = [];
   st.board.forEach((p, i) => { if (p && p.type !== 'k') rest.push({ t: p.type, shade: ((i & 7) + (i >> 3)) % 2 }); });
   if (rest.length <= 1) return rest.every((x) => x.t === 'b' || x.t === 'n');
@@ -512,8 +536,20 @@ export function isPlain(st) {
     || (p.veteran && p.color === us && st.board[step(i, 0, forward(us))]);
   // um veterano inimigo tira do nosso rei uma casa que o Stockfish acha livre
   const king = kingSq(st, us), barred = (p, i) => p.veteran && p.color !== us && [king, ...neighbors(king)].includes(veteranHit(st, i));
-  return !st.board.some((p, i) => p && (odd(p, i) || barred(p, i))) && !inCheck(st, other(us))
+  // o salto do Camelo também tira casas dele, até as do roque
+  const near = [king, ...neighbors(king), ...(st.board[king]?.hasMoved ? [] : [step(king, -2, 0), step(king, 2, 0)])];
+  if (holds(st, other(us), 'camelo') && near.some((i) => i >= 0 && camelFrom(st, i, other(us)) >= 0)) return false;
+  return !st.board.some((p, i) => p && (odd(p, i) || barred(p, i))) && !inCheck(unarmed(st), other(us))
     && armyExcess(st.board, 'w') <= 0 && armyExcess(st.board, 'b') <= 0;
+}
+
+/** Os lances legais de quem está na vez que levam um cavalo a dar xeque com o salto do Camelo. O Stockfish não vê nada neles. */
+export function camelChecks(st) {
+  const us = st.turn;
+  if (!holds(st, us, 'camelo')) return [];
+  const king = kingSq(st, other(us)), close = CAMEL.map(([f, r]) => step(king, f, r));
+  return st.board.flatMap((p, i) => (p?.type === 'n' && p.color === us ? legalMoves(st, { from: i }) : []))
+    .filter((m) => close.includes(m.to) && camelFrom(play(st, m), king, us) === m.to);
 }
 
 /**
@@ -583,7 +619,7 @@ export function engineView(st, { legal = legalMoves(st), solid = st.walls.some((
   let best = { fen: null, moves: [], bias: 0, exact: false };
   for (const { board, bias } of views.flatMap((v) => withinPieceLimit(v, us))) {
     const c = {
-      ...st, ...NO_EFFECTS,
+      ...unarmed(st), ...NO_EFFECTS,
       board: board.map((p) => p && { id: p.id, type: p.type, color: p.color, hasMoved: p.hasMoved }),
     };
     if (inCheck(c, them)) continue;

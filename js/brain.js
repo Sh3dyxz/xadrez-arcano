@@ -11,7 +11,7 @@
 
 import {
   legalMoves, hasMoves, play, endTurn, inCheck, gameResult, positionKey, toUci, toFen, sqIdx, step, forward, other,
-  engineView, isPlain, lurks, isAttacked, travels, landing, ICE_TURNS,
+  engineView, isPlain, lurks, isAttacked, camelChecks, unarmed, travels, landing, ICE_TURNS,
 } from './rules.js';
 import { powerActions, readyPowers } from './power-rules.js';
 import { getPower } from './powers.js';
@@ -82,7 +82,8 @@ export class Brain {
    */
   async evaluate(st, depth, { solid = false, legal = null, nest = 2 } = {}) {
     if (this.late) return null;
-    if (!legal && isPlain(st) && (!inCheck(st) || hasMoves(st))) return this.#ask(toFen(st), depth);
+    const leaps = nest ? camelChecks(st).map(toUci) : [];
+    if (!legal && !leaps.length && isPlain(st) && (!inCheck(st) || hasMoves(st))) return this.#ask(toFen(st), depth);
     legal ??= legalMoves(st);
     if (!legal.length) {
       if (!inCheck(st) && !inCheck(endTurn(st), st.turn)) return { cp: 0, pv: [] };
@@ -96,6 +97,7 @@ export class Brain {
     }
     const view = engineView(st, { legal, solid });
     const odd = nest ? view.odd.filter((m) => !view.fen || m.capSq != null || travels(st, m)) : [];
+    odd.push(...legal.filter((m) => leaps.includes(toUci(m)) && !odd.includes(m)));
     const notes = await Promise.all([
       view.fen && this.#ask(view.fen, depth, view.exact ? [] : view.moves, view.bias),
       ...odd.map(async (m) => {
@@ -237,11 +239,11 @@ export class Brain {
     o.scare = use;
   }
 
-  /** Quanto o gelo, a Coroação, os portais e os veteranos mudam a nota deste lance em relação ao que o Stockfish sozinho acharia. */
+  /** Quanto o gelo, a Coroação, os portais, os veteranos e os xeques do Cavalo Camelo mudam a nota deste lance em relação ao que o Stockfish sozinho acharia. */
   async #surprise(o, depth) {
-    if (isPlain(o.state) && !lurks(o.state)) return 0;
+    if (isPlain(o.state) && !lurks(o.state) && !camelChecks(o.state).length) return 0;
     const board = o.state.board.map((p) => p && { ...p, frozen: undefined, crown: undefined, veteran: undefined });
-    const r = await this.evaluate({ ...o.state, board, portals: [] }, depth, { nest: 0 });
+    const r = await this.evaluate({ ...unarmed(o.state), board, portals: [] }, depth, { nest: 0 });
     return r ? o.value + r.cp : 0;
   }
 
@@ -279,7 +281,9 @@ export class Brain {
       if (COUNTERS.includes(id) && !mind.guard) return 0; // ele nem pensa nos seus poderes
       const hold = priceOf(st, id, normal[0]?.value);
       const uses = this.late ? [] : await this.survey({ ...st, powers: { ...st.powers, [us]: [{ id, used: false }] } }, shallow, normal, [id]);
-      const now = top(await look(uses.slice(0, 2))) - plain;
+      // só de ter o Cavalo Camelo, um cavalo já pode dar xeque sem gastar o poder
+      if (id === 'camelo' && !this.late) uses.push(...(await this.rank({ ...st, powers: { ...st.powers, [us]: [{ id, used: false }] } }, shallow)).slice(0, 2));
+      const now = top(await look(uses.sort((a, b) => b.value - a.value).slice(0, 3))) - plain;
       return Math.max(hold, Number.isFinite(now) ? now : 0);
     }));
     return ids[worth.indexOf(Math.max(...worth))];
@@ -383,6 +387,7 @@ export class Brain {
     if (chosen.risk > 50 || chosen.draw) return top.uci;
     if (!alert) return uci;
     if (!isPlain(st) && engineView(st).odd.some((m) => toUci(m) === top.uci)) return top.uci;
+
     const [gain, loss] = await Promise.all([top, chosen].map((o) => this.#surprise(o, depth)));
     return gain - loss > 50 ? top.uci : uci;
   }

@@ -10,7 +10,7 @@
 
 import {
   step, forward, relRank, onEdge, other, neighbors, isEmpty, isImmune, isStuck, attacksFrom, capture, promoted,
-  castle, inCheck, kingSq, hasMoves, legalMoves, endTurn, explode, warp, SLIDES, ORTHO,
+  castle, inCheck, kingSq, hasMoves, legalMoves, endTurn, explode, warp, SLIDES, ORTHO, CAMEL,
 } from './rules.js';
 import { getPower } from './powers.js';
 import { picksNext } from './draft.js';
@@ -101,8 +101,7 @@ const GENERATORS = {
   },
 
   camelo(st) {
-    const leaps = [[3, 1], [3, -1], [-3, 1], [-3, -1], [1, 3], [1, -3], [-1, 3], [-1, -3]];
-    return own(st, 'n', free).flatMap((i) => leaps.map(([f, r]) => step(i, f, r))
+    return own(st, 'n', free).flatMap((i) => CAMEL.map(([f, r]) => step(i, f, r))
       .filter((t) => t >= 0 && (isEmpty(st, t) || prey(st, t))).map((t) => go(st, i, t)));
   },
 

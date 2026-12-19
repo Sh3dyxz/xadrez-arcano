@@ -66,8 +66,8 @@ export const POWERS = [
   },
   {
     id: 'camelo', name: 'Cavalo Camelo', cost: 2, free: false,
-    desc: 'Um cavalo seu dá um salto em "L" esticado: 3 casas numa direção e 1 para o lado. Pode capturar.',
-    foe: 'Um cavalo dele salta 3 casas numa direção e 1 para o lado, e pode capturar. Cuidado com as casas a essa distância.',
+    desc: 'Um cavalo seu dá um salto em "L" esticado: 3 casas numa direção e 1 para o lado. Pode capturar. Enquanto o poder está disponível, um cavalo seu a essa distância do rei inimigo dá xeque.',
+    foe: 'Um cavalo dele salta 3 casas numa direção e 1 para o lado, e pode capturar. A essa distância do seu rei, ele dá xeque.',
     steps: ['Escolha um cavalo', 'Escolha o destino do salto'],
     icon: svg('<path d="M6 20V5h12M14 1.5L18 5l-4 3.5"/><circle cx="6" cy="20" r="1.2"/>'),
   },

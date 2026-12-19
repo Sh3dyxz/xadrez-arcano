@@ -12,6 +12,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css">
   <link rel="stylesheet" href="css/scenes.css">
+  <link rel="stylesheet" href="css/editor.css">
   <link rel="stylesheet" href="css/play.css">
 </head>
 <body>
@@ -216,8 +217,73 @@
         <p class="eyebrow">Treino com bot</p>
         <h2 class="screen__title">Escolha seu oponente</h2>
       </div>
+      <button class="link-btn lab-link" data-goto="lab">Posições personalizadas</button>
     </header>
     <div class="levels" id="levels" role="radiogroup" aria-label="Dificuldade"></div>
+  </section>
+
+  <!-- ===================== TREINO COM BOT: POSIÇÕES PERSONALIZADAS ===================== -->
+  <section class="screen" id="screen-lab" data-screen="lab">
+    <header class="screen__head">
+      <button class="back-btn" data-back aria-label="Voltar">←</button>
+      <h2 class="screen__title">Posições personalizadas</h2>
+    </header>
+    <div class="lab">
+      <div class="lab__board">
+        <div class="lab-grid" id="lab-board"></div>
+        <div class="lab__tools">
+          <button class="ghost-btn" data-lab-do="start">Posição inicial</button>
+          <button class="ghost-btn" data-lab-do="clear">Limpar</button>
+          <button class="ghost-btn" data-lab-do="flip">Virar</button>
+        </div>
+      </div>
+      <div class="lab__side">
+        <div class="lab-tabs" role="tablist">
+          <button role="tab" data-tab="pieces" aria-selected="true" aria-controls="lab-pieces">Peças</button>
+          <button role="tab" data-tab="powers" aria-selected="false" aria-controls="lab-powers">Poderes</button>
+        </div>
+        <div class="lab-panel" id="lab-pieces" role="tabpanel">
+          <div class="lab-tray" id="lab-tray">
+            <button type="button" class="lab-tool" data-tool="move">Mover</button>
+            <button type="button" class="lab-tool" data-tool="erase">Apagar</button>
+          </div>
+          <p class="lab__help">Arraste uma peça para o tabuleiro, ou escolha uma e toque nas casas. Para tirar, arraste para fora.</p>
+        </div>
+        <div class="lab-panel" id="lab-powers" role="tabpanel" hidden>
+          <div class="lab-owner">
+            <div class="segmented" role="radiogroup" aria-label="De quem são os poderes">
+              <button role="radio" data-lab="side" data-value="you">Seus <b id="lab-count-you"></b></button>
+              <button role="radio" data-lab="side" data-value="bot">Do bot <b id="lab-count-bot"></b></button>
+            </div>
+            <span><button class="link-btn" data-lab-do="all">todos</button><button class="link-btn" data-lab-do="none">nenhum</button></span>
+          </div>
+          <div class="lab-powers" id="lab-power-grid"></div>
+          <p class="lab__help" id="lab-about"></p>
+        </div>
+        <div class="lab__rules">
+          <div>
+            <p class="eyebrow">Quem começa</p>
+            <div class="segmented" role="radiogroup" aria-label="Quem começa">
+              <button role="radio" data-lab="turn" data-value="w">Brancas</button>
+              <button role="radio" data-lab="turn" data-value="b">Pretas</button>
+            </div>
+          </div>
+          <div>
+            <p class="eyebrow">Você joga de</p>
+            <div class="segmented" role="radiogroup" aria-label="Você joga de">
+              <button role="radio" data-lab="color" data-value="w">Brancas</button>
+              <button role="radio" data-lab="color" data-value="b">Pretas</button>
+            </div>
+          </div>
+          <label>
+            <span class="eyebrow">Nível do bot</span>
+            <select id="lab-level"></select>
+          </label>
+        </div>
+        <p class="lab__note" id="lab-note" role="status"></p>
+        <button class="cta" id="start-lab">Jogar daqui</button>
+      </div>
+    </div>
   </section>
 
   <!-- ===================== TREINO COM BOT, PASSO 2: MODO E TEMPO ===================== -->
@@ -402,7 +468,7 @@
           <button class="ghost-btn" id="btn-flip" title="Virar tabuleiro"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4"/></svg> Virar</button>
           <button class="ghost-btn" id="btn-agree" title="Empate combinado"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14"/></svg> <span id="agree-text">Empate</span></button>
           <button class="ghost-btn" id="btn-resign"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V4h12l-3 4.5 3 4.5H6"/></svg> Desistir</button>
-          <button class="ghost-btn" id="btn-menu"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg> Menu</button>
+          <button class="ghost-btn" id="btn-menu"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg> <span>Menu</span></button>
         </div>
       </aside>
     </div>
@@ -452,6 +518,7 @@
       <div class="modal__actions">
         <button class="cta" id="btn-rematch">Revanche</button>
         <button class="ghost-btn" id="btn-result-room" hidden>Voltar à sala</button>
+        <button class="ghost-btn" id="btn-result-lab" hidden>Voltar ao editor</button>
         <button class="ghost-btn" id="btn-review">Ver tabuleiro</button>
         <button class="ghost-btn" id="btn-result-menu">Menu</button>
       </div>

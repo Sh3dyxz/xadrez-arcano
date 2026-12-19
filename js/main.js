@@ -13,8 +13,9 @@ import { fairKit, judge, stateFor, turnFor } from './online.js';
 import { Clock, TIMES, clockText, turnBudget } from './clock.js';
 import { pickBotKit } from './power-values.js';
 import {
-  newGame, legalMoves, hasMoves, play, toSan, toUci, inCheck, kingSq, gameResult, canStillMate, sqName, sqIdx, other, onEdge, DRAFT_TURNS, ICE_TURNS,
+  newGame, legalMoves, hasMoves, play, toSan, toUci, inCheck, kingSq, camelFrom, unarmed, gameResult, canStillMate, sqName, sqIdx, other, onEdge, DRAFT_TURNS, ICE_TURNS,
 } from './rules.js';
+import { Editor, labState, labProblem, START_ROWS, EMPTY_ROWS } from './editor.js';
 import { sfx, setSound } from './sound.js';
 import { load, store } from './store.js';
 import { duel, duelOpen, skipDuel, draftCard, flyCard, callOut, hushCalls } from './scenes.js';
@@ -38,6 +39,7 @@ const defaults = {
   mode: 'classic', // ou 'chaos' (ver chaos.js) ou 'draft' (ver draft.js)
   minutes: 0, // tempo de cada lado no relógio; 0 = sem tempo (ver clock.js)
   local: { mode: 'classic', minutes: 0, names: { w: null, b: '' }, kits: { w: [], b: [] } }, // a partida de dois no mesmo aparelho
+  lab: { rows: START_ROWS, turn: 'w', color: 'w', kits: { you: [], bot: [] } }, // a posição personalizada (ver editor.js)
   sound: true,
   hints: true,
   coords: true,
@@ -66,10 +68,10 @@ store('xadrez-arcano:partida', null); // versões antigas guardavam a partida pa
 // Navegação entre telas
 // ======================================================
 /** Aonde o botão de voltar leva. O inventário também pode ser aberto no meio da escolha de partida. */
-const parent = { play: 'menu', setup: 'play', match: 'setup', local: 'play', online: 'play', room: 'online', inventory: 'menu', options: 'menu', game: 'menu' };
+const parent = { play: 'menu', setup: 'play', match: 'setup', lab: 'setup', local: 'play', online: 'play', room: 'online', inventory: 'menu', options: 'menu', game: 'menu' };
 /** O que cada tela precisa desenhar quando aparece. */
 const onShow = {
-  menu: () => renderMenu(), setup: () => renderLevels(), match: () => renderMatchSetup(),
+  menu: () => renderMenu(), setup: () => renderLevels(), match: () => renderMatchSetup(), lab: () => openLab(),
   local: () => openLocal(), online: () => openOnline(), room: () => setReady(false), inventory: () => inventory.open(),
 };
 const currentScreen = () => $('.screen.is-active').dataset.screen;
@@ -280,6 +282,60 @@ $('#bot-powers-picker').addEventListener('click', (e) => {
   save.botPowers = b.dataset.bot === 'on'; persist(); renderMatchSetup();
 });
 
+// ---------------- Treino com bot: posições personalizadas ----------------
+const lab = { side: 'you', seen: null }; // de quem são os poderes que estão sendo escolhidos, e o último tocado
+for (const side of ['you', 'bot']) save.lab.kits[side] = save.lab.kits[side].filter(getPower);
+const editor = new Editor({
+  box: $('#lab-board'), tray: $('#lab-tray'), read: () => save.lab.rows,
+  write: (rows) => { save.lab.rows = rows; persist(); renderLab(); },
+});
+$('#lab-tray').insertAdjacentHTML('afterbegin', ['w', 'b'].flatMap((c) => [...'kqrbnp'].map((t) => `
+  <button type="button" data-tool="${c}${t}" aria-label="${{ k: 'Rei', q: 'Dama', r: 'Torre', b: 'Bispo', n: 'Cavalo', p: 'Peão' }[t]}, ${SIDE_NAME[c].toLowerCase()}"><img src="${pieceUrl(c, t)}" alt="" draggable="false"></button>`)).join(''));
+$('#lab-level').innerHTML = LEVELS.map((l) => `<option value="${l.id}">${l.name} (${l.elo})</option>`).join('');
+$('#lab-level').addEventListener('change', (e) => { save.level = e.target.value; persist(); });
+
+function openLab() {
+  $('#lab-level').value = save.level;
+  editor.use('move');
+  editor.draw();
+  renderLab();
+}
+function renderLab() {
+  const { kits } = save.lab, problem = labProblem(labState(save.lab)), p = getPower(lab.seen);
+  for (const b of $$('#screen-lab [data-lab]')) {
+    const { lab: key, value } = b.dataset, on = (key === 'side' ? lab.side : save.lab[key]) === value;
+    b.classList.toggle('is-selected', on);
+    b.setAttribute('aria-checked', on);
+  }
+  for (const side of ['you', 'bot']) $(`#lab-count-${side}`).textContent = kits[side].length || '';
+  $('#lab-power-grid').innerHTML = POWERS.map((x) => `
+    <button type="button" class="lab-power ${kits[lab.side].includes(x.id) ? 'is-on' : ''}" data-lab-power="${x.id}" aria-pressed="${kits[lab.side].includes(x.id)}">${powerIcon(x)}<span>${x.name}</span></button>`).join('');
+  $('#lab-about').innerHTML = p ? `<strong>${p.name}</strong> ${p.desc}` : 'Toque num poder para pôr ou tirar. Aqui não há limite de pontos, e todos já começam liberados.';
+  $('#lab-note').textContent = problem ?? '';
+  $('#start-lab').disabled = !!problem;
+}
+$('#screen-lab').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tab], [data-lab], [data-lab-power], [data-lab-do]');
+  if (!b) return;
+  const { tab, lab: key, value, labPower: id, labDo: what } = b.dataset, { kits } = save.lab;
+  sfx.click();
+  if (tab) {
+    for (const t of $$('#screen-lab [data-tab]')) t.setAttribute('aria-selected', t === b);
+    for (const panel of $$('#screen-lab [role="tabpanel"]')) panel.hidden = panel.id !== `lab-${tab}`;
+    return;
+  }
+  if (key === 'side') lab.side = value;
+  else if (key) save.lab[key] = value;
+  else if (id) { lab.seen = id; kits[lab.side] = kits[lab.side].includes(id) ? kits[lab.side].filter((x) => x !== id) : [...kits[lab.side], id]; }
+  else if (what === 'flip') editor.flip();
+  else if (what === 'all') kits[lab.side] = POWERS.map((x) => x.id);
+  else if (what === 'none') kits[lab.side] = [];
+  else { save.lab.rows = what === 'start' ? START_ROWS : EMPTY_ROWS; editor.draw(); }
+  persist();
+  renderLab();
+});
+$('#start-lab').addEventListener('click', () => startLab());
+
 // ---------------- Lista de efeitos ----------------
 /** Todos os efeitos do jogo, separados em positivos e negativos. */
 for (const good of [true, false]) {
@@ -457,7 +513,7 @@ const NET_TEXT = {
   server: /claude/i.test(location.hostname) ? 'As salas não funcionam nesta cópia do jogo, dentro do Claude. Abra o jogo no site dele.'
     : 'Não deu para falar com o servidor das salas. Confira sua internet e tente de novo.',
   missing: 'Não achei essa sala. Confira o código, e se seu amigo ainda está com ela aberta.',
-  blocked: 'Os dois aparelhos não conseguiram se conectar. Tente outra rede em um deles, como trocar o 4G pelo Wi-Fi.',
+  blocked: 'A sala existe, mas os dois aparelhos não conseguiram se conectar. Confira a internet dos dois e tente de novo.',
   full: 'Essa sala já tem dois jogadores.',
   old: 'Vocês estão com versões diferentes do jogo. Recarreguem a página, os dois, e tentem de novo.',
   browser: 'Este navegador não consegue jogar pela internet. Tente com o Chrome, o Edge, o Firefox ou o Safari atualizado.',
@@ -756,6 +812,7 @@ const bot = new Bot();
 const game = {
   token: 0,            // muda a cada partida nova; respostas antigas do bot são ignoradas
   local: false,        // duas pessoas no mesmo aparelho?
+  lab: false,          // começou de uma posição personalizada?
   // partida com um amigo pela internet; null nas outras. host: este navegador é o juiz? waiting: o pedido do convidado
   // ainda não teve resposta; draw: quem pediu empate ('mine', 'theirs'); dealing: o outro está recebendo as cartas do
   // Draft; result: como acabou; shown: o resultado já apareceu
@@ -848,7 +905,7 @@ function effectsOn(p, st) {
 }
 
 function drawState(st, mark) {
-  const checked = ['w', 'b'].find((c) => inCheck(st, c)); // uma bomba pode deixar em xeque quem acabou de jogar
+  const checked = [st.turn, other(st.turn)].find((c) => inCheck(st, c)); // uma bomba pode deixar em xeque quem acabou de jogar
   const trips = st.events.filter((e) => e.power === 'portal' && !e.stays).map(({ id, from, to }) => ({ id, from: sqName(from), to: sqName(to) }));
   board.setPosition(st.board.flatMap((p, i) => (p ? [{ id: p.id, square: sqName(i), type: p.type, color: p.color, fx: effectsOn(p, st) }] : [])), {
     lastMove: mark ? [sqName(mark.from), sqName(mark.to), ...trips.map((t) => t.to)] : [],
@@ -951,6 +1008,20 @@ function startGame() {
   }));
 }
 
+/** Treino a partir da posição personalizada, sem relógio e sem tela de batalha. */
+function startLab() {
+  const state = { ...labState(save.lab), seed: crypto.getRandomValues(new Uint32Array(1))[0] };
+  if (labProblem(state)) return;
+  const level = getLevel(save.level), player = save.lab.color, foe = other(player);
+  openMatch({
+    local: false, lab: true, level, player, state, clock: null,
+    sides: {
+      [player]: { name: yourName(), sub: SIDE_NAME[player], avatar: pieceUrl(player, 'k') },
+      [foe]: { name: botName(level), sub: `<i>${level.name} · </i>${level.elo}`, avatar: pieceUrl('b', level.piece), bot: true },
+    },
+  }, async () => {});
+}
+
 /** Partida local: os dois jogam no mesmo aparelho, e as brancas começam na parte de baixo da tela. */
 function startLocal() {
   const { mode, minutes, names, kits } = save.local, state = freshState(mode, kits);
@@ -995,7 +1066,7 @@ function renderSides() {
 
 /** Abre a tela de partida. intro: a tela de batalha, que avisa quando a partida pode começar. */
 async function openMatch(match, intro) {
-  Object.assign(game, { online: null }, match, {
+  Object.assign(game, { online: null, lab: false }, match, {
     over: false, thinking: false, targeting: null, viewPly: null, fallen: null, mark: null, freePower: null, lastPower: null,
     history: [{ state: match.state, mark: null }],
   });
@@ -1003,6 +1074,10 @@ async function openMatch(match, intro) {
   $('#thinking').classList.remove('on');
   $('#modal-result').hidden = true;
   document.body.classList.toggle('is-local', game.local);
+  document.body.classList.toggle('is-lab', game.lab);
+  parent.game = game.lab ? 'lab' : 'menu';
+  $('#btn-menu span').textContent = game.lab ? 'Editor' : 'Menu';
+  $('#btn-result-lab').hidden = !game.lab;
   document.body.classList.toggle('is-online', !!game.online);
 
   board.setPosition([]); // limpa para as peças "nascerem"
@@ -1251,6 +1326,7 @@ async function botTurn() {
     if (stale()) return;
     state = game.state = pick(state, id);
     callOut('foe', getPower(id), 'O bot escolheu');
+    drawState(state, game.mark); // com o Cavalo Camelo, você já pode estar em xeque
     renderFoePowers();
     await pause(hurry(1300)); // tempo de ver a escolha
     if (stale()) return;
@@ -1442,7 +1518,7 @@ function renderAgain() {
   const { link, friend, ready } = room, online = !!game.online, again = $('#btn-rematch'), name = friendName();
   again.hidden = online && !friend;
   again.disabled = online && (ready || !link?.up);
-  again.textContent = !online ? 'Revanche' : ready ? 'Revanche pedida' : friend?.ready ? 'Aceitar revanche' : 'Revanche';
+  again.textContent = game.lab ? 'Jogar de novo' : !online ? 'Revanche' : ready ? 'Revanche pedida' : friend?.ready ? 'Aceitar revanche' : 'Revanche';
   $('#btn-result-room').hidden = !online || !link;
   const rules = room.rules ?? save, changed = online && (modeOf(game.state) !== rules.mode || (game.clock?.minutes ?? 0) !== rules.minutes); // pelo dono, na sala
   $('#result-again').textContent = !online ? '' : !friend ? 'Seu amigo já saiu.'
@@ -1673,6 +1749,15 @@ function showResult(winner, text) {
 }
 
 // ---------------- Painéis ----------------
+/** A casa do cavalo que ameaça o rei desta cor com o salto do Cavalo Camelo, ou nada. */
+const camelThreat = (color) => { const i = camelFrom(game.state, kingSq(game.state, color), other(color)); return i < 0 ? '' : sqName(i); };
+/** Por que um cavalo tão longe está dando xeque. */
+function camelHint() {
+  if (!myTurn() || choosing()) return '';
+  const theirs = camelThreat(game.player), mine = camelThreat(other(game.player));
+  return theirs ? `O cavalo em ${theirs} dá xeque: com o Cavalo Camelo, ele alcança seu rei.`
+    : mine ? `Seu cavalo em ${mine} já dá xeque com o Cavalo Camelo. Jogue, e o ${rival()} terá que responder.` : '';
+}
 function renderStatus() {
   const stuck = myTurn() && !game.over && !hasMoves(game.state), check = myTurn() && (stuck || inCheck(game.state)); // stuck: nenhum lance salva o rei, só um poder
   setStatus(game.over ? 'Partida encerrada'
@@ -1680,7 +1765,7 @@ function renderStatus() {
       : !myTurn() ? (game.online ? (room.link?.up ? 'Vez do adversário' : 'Sem conexão') : game.local ? 'Virando o tabuleiro…' : 'Vez do bot')
         : choosing() ? 'Escolha um poder'
         : stuck ? 'Xeque! Só um poder salva'
-        : check ? 'Você está em xeque!'
+        : check ? (camelThreat(game.player) && !inCheck(unarmed(game.state)) ? 'Xeque do Cavalo Camelo!' : 'Você está em xeque!')
           : game.freePower ? 'Agora faça seu lance' : game.local ? `Vez das ${SIDE_NAME[game.player].toLowerCase()}` : 'Sua vez', check);
   renderDrawButton();
 }
@@ -1819,6 +1904,7 @@ function renderPowerHint(hoverId = null) {
   } else if (hoverId) box.textContent = getPower(hoverId).desc;
   else if (board.drawing) box.textContent = 'Toque numa casa para pintar ou arraste para fazer uma seta. Para voltar a jogar, toque em Marcar.';
   else if (seenNote) box.textContent = seenNote;
+  else if (!seen && camelHint()) box.textContent = camelHint();
   else if (news && !seen) box.textContent = news;
   else if (game.freePower && myTurn() && !seen) box.textContent = 'Poder ativado. Agora faça seu lance.';
   else {
@@ -1914,6 +2000,7 @@ $('#btn-agree').addEventListener('click', async () => {
 $('#btn-menu').addEventListener('click', () => { sfx.click(); quitMatch(); });
 /** Sair encerra a partida de vez. Por isso, se ela ainda está valendo, pergunta antes. */
 async function quitMatch() {
+  if (game.lab) { leaveMatch(); show('lab'); return; } // a posição continua guardada no editor
   const text = game.online ? `Se você sair, a vitória fica com ${game.sides[other(game.player)].name}.` : 'A partida acaba se você sair. Não dá para continuar depois.';
   if (!game.over && !(await confirmBox('Sair da partida?', text))) return;
   leaveMatch();
@@ -1926,9 +2013,10 @@ function leaveMatch() {
   setThinking(false);
 }
 $('#btn-rematch').addEventListener('click', () => {
-  if (game.online) { sfx.power(); setReady(true); } else (game.local ? startLocal : startGame)();
+  if (game.online) { sfx.power(); setReady(true); } else (game.lab ? startLab : game.local ? startLocal : startGame)();
 });
 $('#btn-result-room').addEventListener('click', () => { sfx.click(); $('#modal-result').hidden = true; show('room'); });
+$('#btn-result-lab').addEventListener('click', () => { sfx.click(); $('#modal-result').hidden = true; show('lab'); });
 $('#btn-review').addEventListener('click', () => { $('#modal-result').hidden = true; });
 $('#btn-result-menu').addEventListener('click', () => { $('#modal-result').hidden = true; show('menu'); });
 
