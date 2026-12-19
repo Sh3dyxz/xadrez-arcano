@@ -9,6 +9,8 @@
 //   bomb: turno no fim do qual o peão explode
 //   veteran: true se o peão também captura (e ataca) reto para a frente
 
+import { canEscape } from './power-rules.js';
+
 /** Modo Draft (ver draft.js): a cada quantos turnos cada jogador escolhe um poder novo. */
 export const DRAFT_TURNS = 3;
 /** Vingança: por quantos turnos do dono fica congelada a peça que capturou. */
@@ -429,7 +431,8 @@ function insufficientMaterial(st) {
 export function gameResult(st, history = []) {
   if (!hasMoves(st)) {
     // a muralha que some neste turno também conta: o rei ficaria exposto sem saída
-    return inCheck(st) || inCheck(endTurn(st), st.turn) ? 'checkmate' : 'stalemate';
+    if (!inCheck(st) && !inCheck(endTurn(st), st.turn)) return 'stalemate';
+    if (!canEscape(st)) return 'checkmate'; // um poder que salva o rei também é uma saída
   }
   if (insufficientMaterial(st)) return 'material';
   if (st.half >= 100) return 'fifty';
@@ -465,7 +468,7 @@ export function toSan(st, m) {
   const at = landing(st, m);
   if (at !== m.to) s += `→${sqName(at)}`; // entrou no portal e saiu do outro lado
   const next = play(st, m);
-  if (inCheck(next)) s += hasMoves(next) ? '+' : '#';
+  if (inCheck(next)) s += hasMoves(next) || canEscape(next) ? '+' : '#';
   return s;
 }
 

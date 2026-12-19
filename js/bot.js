@@ -4,6 +4,7 @@
 
 import { Engine } from './engine.js';
 import { legalMoves, toUci, engineView, hideSecrets, lurks, other } from './rules.js';
+import { powerActions, readyPowers } from './power-rules.js';
 import { botOptions } from './draft.js';
 import { turnBudget } from './clock.js';
 
@@ -42,6 +43,12 @@ export class Bot {
   async choose(state, past, left = Infinity) {
     const st = hideSecrets(state, state.turn), legal = legalMoves(st), view = engineView(st, { legal });
     const anyMove = () => toUci(legal[Math.floor(Math.random() * legal.length)]);
+    if (!legal.length) { // só um poder salva o rei dele
+      const plan = await this.#askBrain({ type: 'think', state: st, past: [st] }, turnBudget(left));
+      if (plan?.power) return plan;
+      const [id, a] = readyPowers(st).flatMap((x) => powerActions(st, x).map((y) => [x, y]))[0];
+      return { power: { id, path: a.path }, uci: null, gain: 0 };
+    }
     if (Math.random() < (this.level.engine.blunder ?? 0)) return { power: null, uci: anyMove(), gain: 0 };
 
     const budget = turnBudget(left);

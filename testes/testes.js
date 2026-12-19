@@ -29,6 +29,8 @@ const yes = (v, msg) => { if (!v) throw new Error(msg); };
 
 const ALL = POWERS.map((p) => p.id);
 const at = (fen) => { const s = fromFen(fen, { w: ALL, b: ALL }); s.turnsDone = { w: 9, b: 9 }; return s; };
+/** A mesma posição, sem poderes para ninguém. */
+const bare = (st) => ({ ...st, powers: { w: [], b: [] } });
 const paths = (st, id) => powerActions(st, id).map((a) => a.path.map((x) => (typeof x === 'number' ? sqName(x) : x)).join('-')).sort();
 const use = (st, id, path) => {
   const a = powerActions(st, id).find((x) => x.path.map((y) => (typeof y === 'number' ? sqName(y) : y)).join('-') === path);
@@ -122,11 +124,53 @@ await test('bloqueado nos 5 primeiros turnos, 1 uso por partida, 1 por turno', (
   const u = mv(mv(t, 'h2h3'), 'e8e7');
   eq([powerStatus(u, 'w', 'trincheira').ok, powerStatus(u, 'w', 'muralha').ok], [false, true]);
 });
-await test('em xeque: só poderes livres; poder pode dar xeque, mas não expõe o próprio rei', () => {
+await test('em xeque: só poderes que salvam o rei; poder pode dar xeque, mas não expõe o próprio rei', () => {
   const s = at('4k3/8/8/8/8/8/P3r3/4K2N w - - 0 1');
-  eq(powerActions(s, 'passo'), []); eq(paths(s, 'trincheira'), ['a2']);
+  eq(powerActions(s, 'passo'), []); eq(paths(s, 'trincheira'), ['a2'], 'livre, com o rei podendo sair do xeque depois:');
+  eq(powerStatus(s, 'w', 'passo').reason, 'Você está em xeque, e este poder não salva seu rei agora.');
   const c = use(at('4k3/8/8/1N6/8/8/8/4K3 w - - 0 1'), 'metamorfose', 'b5'); eq(inCheck(c), true, 'bispo em b5 dá xeque:');
   eq(paths(at('4r1k1/8/8/8/8/4P3/8/4K3 w - - 0 1'), 'passo'), [], 'peão cravado:');
+});
+
+await test('em xeque: cada poder que salva o rei, e só do jeito que salva', () => {
+  for (const [id, fen, want] of [
+    ['passo', '4r1k1/8/8/8/8/3P4/8/4K3', ['d3-e3']],
+    ['recuo', '4k3/8/8/3P4/K6r/8/8/8', ['d5-d4']],
+    ['empurrao', '4k3/8/8/8/K6r/2p5/8/8', ['c3-c4']],
+    ['marcha', '4k3/8/8/8/K6r/3P4/1P6/8', ['b2-d3', 'd3-b2']],
+    ['trote', '4r1k1/8/8/8/8/3N4/8/4K3', ['d3-e3']],
+    ['salto', '4r1k1/8/8/8/8/R1P5/8/4K3', ['a3-e3']],
+    ['camelo', '4r1k1/8/8/8/8/8/1N6/4K3', ['b2-e3']],
+    ['muralha', '4r1k1/8/8/8/8/8/8/4K3', ['e2', 'e3', 'e4', 'e5', 'e6', 'e7']],
+    ['kamikaze', '4k3/8/8/8/8/8/2Pp4/4K3', ['c2-d2']],
+    ['rastro', '4r1k1/8/8/8/8/R7/8/4K3', ['a3-e3']],
+    ['lanca', '4k3/8/8/8/2r4K/8/P7/8', ['a2-c4']],
+    ['bateevolta', '4k3/8/8/8/4r3/2N5/8/4K3', ['c3-e4']],
+    ['cerco', '4k3/8/8/8/4r3/3P1P2/8/4K3', ['e4']],
+    ['trocainimiga', '4k3/8/8/5b2/4r3/8/8/4K3', ['e4-f5', 'f5-e4']],
+    ['divisao', '4r1k1/8/8/8/8/3P4/8/4K3', ['d3-e2', 'd3-e3']],
+  ]) {
+    const s = at(`${fen} w - - 0 1`); yes(inCheck(s), `${id}: o exemplo deveria ser um xeque`); eq(paths(s, id), want, `${id}:`);
+    for (const a of powerActions(s, id)) yes(!inCheck(a.state, 'w'), `${id}: continuou em xeque`);
+  }
+  const r = at('4r1k1/8/8/8/8/8/8/4K3 w - - 0 1'); r.captured.w = ['p']; eq(paths(r, 'renascimento'), ['e2']);
+  // estes nunca tiram o rei do xeque. O roque, como no xadrez oficial, não pode ser feito em xeque
+  const all = at('4r1k1/2P5/8/8/3p4/2N5/P2Q2PP/R3K2R w - - 0 1');
+  for (const id of ['roque', 'metamorfose', 'bomba', 'veterano', 'troca', 'trocareal', 'portal', 'promocao']) eq(paths(all, id), [], `${id}:`);
+});
+await test('xeque-mate: só quando nenhum poder disponível salva o rei', () => {
+  const fen = '6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1', give = (ids, extra = {}) => ({ ...at(fen), powers: { w: [], b: ids.map((id) => ({ id, used: false })) }, ...extra });
+  const s = mv(give(['muralha']), 'e1e8'); eq([hasMoves(s), gameResult(s), san(give(['muralha']), 'e1e8')], [false, null, 'Re8+']);
+  eq(paths(s, 'muralha'), ['f8']); const t = use(s, 'muralha', 'f8'); eq([t.turn, inCheck(t, 'b'), gameResult(t)], ['w', false, null]);
+  const over = (x) => [gameResult(mv(x, 'e1e8')), san(x, 'e1e8')], mate = ['checkmate', 'Re8#'];
+  eq(over(give([])), mate, 'sem poderes:'); eq(over(give(['passo', 'recuo'])), mate, 'nenhum que sirva:');
+  eq(over(give(['muralha'], { turnsDone: { w: 2, b: 2 } })), mate, 'ainda bloqueados:');
+  eq(over({ ...give([]), powers: { w: [], b: [{ id: 'muralha', used: true }] } }), mate, 'já usado:');
+  const ban = { ...give(['muralha']), powers: { w: [{ id: 'proibicao', used: false }], b: [{ id: 'muralha', used: false }] } }; eq(over(use(ban, 'proibicao', '')), mate, 'com a Proibição:');
+  // um poder livre também conta: o peão empurrado tapa a torre, e o lance vem depois
+  const f = at('1r2kb2/8/8/6r1/K6r/2p5/7P/8 w - - 0 1'); eq([hasMoves(f), gameResult(f), gameResult(bare(f))], [false, null, 'checkmate']);
+  eq(ucis(use(f, 'empurrao', 'c3-c4')).includes('h2h3'), true);
+  eq(gameResult(at('7k/5Q2/6K1/8/8/8/8/8 b - - 0 1')), 'stalemate', 'o afogamento não muda:');
 });
 
 // ---------- cada poder ----------
@@ -238,7 +282,7 @@ await test('Congelar: não se move, continua atacando, não causa falta de lance
   // só o peão pode se mover: congelá-lo deixaria as pretas sem lance
   const z = at('7k/5K2/8/p7/8/8/8/6Q1 w - - 0 1');
   for (const m of legalMoves(use(z, 'congelar', 'a5'))) {
-    const n = play(use(z, 'congelar', 'a5'), m); yes(legalMoves(n).length || gameResult({ ...n, board: n.board.map((p) => p && { ...p, frozen: undefined }) }) === 'checkmate', toUci(m));
+    const n = play(use(z, 'congelar', 'a5'), m); yes(legalMoves(n).length || gameResult(bare({ ...n, board: n.board.map((p) => p && { ...p, frozen: undefined }) })) === 'checkmate', toUci(m));
   }
 });
 
@@ -326,10 +370,10 @@ await test('Portal: quem para num deles sai no outro, de qualquer lado, e o par 
   t = run(use(s, 'portal', 'h3-c8'), 'e8e7', 'e1e2', 'e7e8', 'e2e1', 'e8e7', 'e1e2'); eq(t.portals.length, 1); eq(mv(t, 'e7e8').portals, [], 'dura 4 turnos do adversário:');
 });
 await test('Portal: dá mate, salva do mate, e o rei não sai numa casa atacada', () => {
-  eq(san(gate('6k1/5ppp/8/8/8/8/R7/4K3 w - - 0 1', 'b2', 'b8'), 'a2b2'), 'Rb2→b8#');
+  eq(san(bare(gate('6k1/5ppp/8/8/8/8/R7/4K3 w - - 0 1', 'b2', 'b8')), 'a2b2'), 'Rb2→b8#');
   const fen = '7k/6pp/8/8/8/8/8/4R1K1 w - - 0 1', saved = mv(gate(fen, 'g8', 'a4'), 'e1e8');
-  eq([gameResult(mv(at(fen), 'e1e8')), gameResult(saved), ucis(saved), on(mv(saved, 'h8g8'), 'a4').type], ['checkmate', null, ['h8g8'], 'k'], 'a entrada pode estar atacada, a saída não:');
-  eq(gameResult(mv(gate(fen, 'g8', 'e4'), 'e1e8')), 'checkmate', 'a saída está atacada:');
+  eq([gameResult(mv(bare(at(fen)), 'e1e8')), gameResult(saved), ucis(saved), on(mv(saved, 'h8g8'), 'a4').type], ['checkmate', null, ['h8g8'], 'k'], 'a entrada pode estar atacada, a saída não:');
+  eq(gameResult(mv(bare(gate(fen, 'g8', 'e4')), 'e1e8')), 'checkmate', 'a saída está atacada:');
   // a peça que tapava o xeque entra no portal e expõe o próprio rei
   yes(!ucis(gate('4r2k/8/8/8/8/8/4R3/4K3 w - - 0 1', 'e5', 'a5')).includes('e2e5'), 'a torre cravada saiu da frente do rei');
 });
@@ -399,11 +443,11 @@ await test('Veterano: o rei inimigo não pode parar na frente dele', () => {
   const v = at('8/8/8/4k3/4P3/8/8/K7 w - - 0 1'); eq([inCheck(use(v, 'veterano', 'e4')), luckyDraws({ ...v, turn: 'b' }, getEffect('veteran')).length], [true, 0], 'o poder dá xeque, a sorte do Chaos não:');
 });
 await test('poderes podem dar xeque-mate', () => {
-  const won = (s) => [inCheck(s), gameResult(s)], mate = [true, 'checkmate'];
+  const won = (s) => [inCheck(s), gameResult(bare(s))], mate = [true, 'checkmate'];
   eq(won(use(at('6k1/P4ppp/8/8/8/8/8/R5K1 w - - 0 1'), 'salto', 'a1-a8')), mate, 'Salto, por cima do próprio peão:');
   eq(won(use(at('6rk/6pp/8/8/4N3/8/8/K7 w - - 0 1'), 'camelo', 'e4-f7')), mate, 'Cavalo Camelo, mate abafado:');
   const b = use(at('6bk/7p/8/8/8/8/8/K1B5 w - - 0 1'), 'coroacao', 'c1');
-  eq([toSan(b, legalMoves(b).find((m) => toUci(m) === 'c1c3')).at(-1), ...won(mv(b, 'c1c3'))], ['#', ...mate], 'Coroação:');
+  eq([toSan(bare(b), legalMoves(b).find((m) => toUci(m) === 'c1c3')).at(-1), ...won(mv(b, 'c1c3'))], ['#', ...mate], 'Coroação:');
 });
 await test('Troca Inimiga', () => {
   const s = at('7k/8/8/2pn4/8/8/8/K7 w - - 0 1'); eq(paths(s, 'trocainimiga'), ['c5-d5', 'd5-c5']);
@@ -647,7 +691,7 @@ await test('Draft: todo poder que já pode ser usado pode ser sorteado', () => {
   let seed = 3; const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
   for (let g = 0; g < 12; g++) {
     let s = newGame({ w: ALL, b: ALL });
-    for (let k = 0; k < 90 && !gameResult(s); k++) {
+    for (let k = 0; k < 90 && hasMoves(s) && !gameResult(s); k++) {
       const can = draftable(s); yes(can.length >= OPTIONS, `só ${can} em ${toFen(s)}`);
       if (k % 3 === 0 && !inCheck(s)) for (const id of ALL) if (!can.includes(id)) {
         // o Roque Tardio também aceita um roque que ainda é normal: esse não precisa de poder
@@ -776,6 +820,15 @@ await test('bot: dá mate com um poder, e se defende do seu', async () => {
   const d = await decide(duel('6rk/6pp/8/8/4N3/8/5PPP/6K1 w - - 0 30', { w: ['camelo'] })); eq(d.power, 'camelo e4-f7');
   const s = duel('5r1k/6pp/8/8/4N3/8/5PPP/6K1 b - - 0 30', { w: ['camelo'] }); // com a torre em g8, o cavalo daria mate em f7
   eq(gameResult(use(mv(s, 'f8g8'), 'camelo', 'e4-f7')), 'checkmate'); const { uci } = await decide(s, {}, 'f8g8'); yes(uci !== 'f8g8', 'caiu no mate');
+});
+await test('bot: em xeque, usa um poder que salva o rei, também quando parece mate', async () => {
+  const back = '6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 30';
+  const d = await decide(mv(duel(back, { b: ['muralha'] }), 'e1e8'), {}, 'nada'); eq([d.power, d.uci], ['muralha f8', null]);
+  eq((await decide(mv(duel(back, { b: ['muralha'] }), 'e1e8'), { time: 0 }, 'nada')).power, 'muralha f8', 'sem tempo para pensar:');
+  const f = await decide(duel('1r2kb2/8/8/6r1/K6r/2p5/7P/8 w - - 0 30', { w: ['empurrao'] }), {}, 'nada'); yes(f.power === 'empurrao c3-c4' && f.uci, JSON.stringify(f));
+  // e sabe que o seu poder desfaz o mate dele
+  const cp = async (kit) => (await brain.evaluate(mv(duel(back, { b: kit }), 'e1e8'), 6)).cp; brain.begin();
+  yes(await cp([]) < -5000, 'sem poder, é mate'); yes(await cp(['muralha']) > -5000, 'com a Muralha, não é mate');
 });
 await test('bot: tira a peça da frente do seu veterano', async () => {
   // com h3, o rei branco tem fuga: sem ela, largar a peça e ameaçar mate na última fileira também era bom
@@ -1046,7 +1099,8 @@ await test('partidas aleatórias, poderes dos dois lados, nos três modos: estad
         if (!legal.includes(r.move)) throw new Error(`Stockfish jogou ${r.move} em ${view.fen}`);
         return r.move;
       }));
-      if (ready.length && rnd(3) === 0) {
+      const stuck = !hasMoves(s); if (stuck) stats.salvos = (stats.salvos || 0) + 1; // só um poder salva o rei
+      if (ready.length && (stuck || rnd(3) === 0)) {
         const [id, x] = ready[rnd(ready.length)]; s = x.actions[rnd(x.actions.length)].state; stats.poderes[id] = (stats.poderes[id] || 0) + 1;
       }
       if (s.turn === us) {

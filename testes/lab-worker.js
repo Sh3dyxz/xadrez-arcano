@@ -96,7 +96,7 @@ async function match({ seed, a, b, kits = {}, sameKit = false, chaos = false, dr
       if (id) { picks.push({ who: side[us], id, ids: st.offer.ids, lost: st.offer.lost }); st = pick(st, id); }
     }
     const legal = legalMoves(st), view = engineView(st, { legal }), seen = hideSecrets(st, us);
-    const r = view.fen ? await players[side[us]].analyse(view.fen, me.go, view.moves) : { move: toUci(legal[0]), cp: 0 };
+    const r = view.fen ? await players[side[us]].analyse(view.fen, me.go, view.moves) : { move: legal[0] && toUci(legal[0]), cp: 0 };
     const good = r.cp > 1500 ? side[us] : r.cp < -1500 ? side[other(us)] : null; // partida decidida?
     winning = good === 'a' ? Math.max(1, winning + 1) : good === 'b' ? Math.min(-1, winning - 1) : 0;
     let plan = { power: null, uci: r.move };

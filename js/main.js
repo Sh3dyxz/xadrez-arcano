@@ -13,7 +13,7 @@ import { fairKit, judge, stateFor, turnFor } from './online.js';
 import { Clock, TIMES, clockText, turnBudget } from './clock.js';
 import { pickBotKit } from './power-values.js';
 import {
-  newGame, legalMoves, play, toSan, toUci, inCheck, kingSq, gameResult, canStillMate, sqName, sqIdx, other, onEdge, DRAFT_TURNS, ICE_TURNS,
+  newGame, legalMoves, hasMoves, play, toSan, toUci, inCheck, kingSq, gameResult, canStillMate, sqName, sqIdx, other, onEdge, DRAFT_TURNS, ICE_TURNS,
 } from './rules.js';
 import { sfx, setSound } from './sound.js';
 import { load, store } from './store.js';
@@ -1674,11 +1674,12 @@ function showResult(winner, text) {
 
 // ---------------- Painéis ----------------
 function renderStatus() {
-  const check = myTurn() && inCheck(game.state);
+  const stuck = myTurn() && !game.over && !hasMoves(game.state), check = myTurn() && (stuck || inCheck(game.state)); // stuck: nenhum lance salva o rei, só um poder
   setStatus(game.over ? 'Partida encerrada'
     : game.thinking ? 'O bot está pensando…'
       : !myTurn() ? (game.online ? (room.link?.up ? 'Vez do adversário' : 'Sem conexão') : game.local ? 'Virando o tabuleiro…' : 'Vez do bot')
         : choosing() ? 'Escolha um poder'
+        : stuck ? 'Xeque! Só um poder salva'
         : check ? 'Você está em xeque!'
           : game.freePower ? 'Agora faça seu lance' : game.local ? `Vez das ${SIDE_NAME[game.player].toLowerCase()}` : 'Sua vez', check);
   renderDrawButton();

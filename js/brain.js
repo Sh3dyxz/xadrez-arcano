@@ -10,18 +10,15 @@
 // (ver power-values.js).
 
 import {
-  legalMoves, play, endTurn, inCheck, gameResult, positionKey, toUci, toFen, sqIdx, step, forward, other,
+  legalMoves, hasMoves, play, endTurn, inCheck, gameResult, positionKey, toUci, toFen, sqIdx, step, forward, other,
   engineView, isPlain, lurks, isAttacked, travels, landing, ICE_TURNS,
 } from './rules.js';
-import { powerActions, isBanned, lockedTurns } from './power-rules.js';
+import { powerActions, readyPowers } from './power-rules.js';
 import { getPower } from './powers.js';
 import { holdValue, soft, draftValue } from './power-values.js';
 import { turnsLeft, botOptions } from './draft.js';
 import { MATE } from './engine.js';
 
-/** Poderes que a cor da vez pode usar agora (sem olhar se há alvo). */
-export const readyPowers = (st) => (st.powerThisTurn || isBanned(st) || lockedTurns(st, st.turn) ? []
-  : st.powers[st.turn].filter((p) => !p.used).map((p) => p.id));
 
 /** Quanto vale, para quem está na vez, guardar este poder para depois. cp: nota da posição. */
 export function priceOf(st, id, cp) {
@@ -85,9 +82,18 @@ export class Brain {
    */
   async evaluate(st, depth, { solid = false, legal = null, nest = 2 } = {}) {
     if (this.late) return null;
-    if (!legal && isPlain(st)) return this.#ask(toFen(st), depth);
+    if (!legal && isPlain(st) && (!inCheck(st) || hasMoves(st))) return this.#ask(toFen(st), depth);
     legal ??= legalMoves(st);
-    if (!legal.length) return { cp: inCheck(st) || inCheck(endTurn(st), st.turn) ? -MATE : 0, pv: [] };
+    if (!legal.length) {
+      if (!inCheck(st) && !inCheck(endTurn(st), st.turn)) return { cp: 0, pv: [] };
+      // parece mate, mas um poder ainda pode salvar o rei: vale a melhor dessas saídas
+      const outs = await Promise.all(escapes(st).map(async ({ state }) => {
+        const r = await this.evaluate(state, Math.max(1, depth - 1), { nest: 1 });
+        return r && (state.turn === st.turn ? r.cp : flip(r.cp));
+      }));
+      const known = outs.filter((cp) => cp !== null);
+      return outs.length && !known.length ? null : { cp: Math.max(-MATE, best(known)), pv: [] };
+    }
     const view = engineView(st, { legal, solid });
     const odd = nest ? view.odd.filter((m) => !view.fen || m.capSq != null || travels(st, m)) : [];
     const notes = await Promise.all([
@@ -279,8 +285,24 @@ export class Brain {
     return ids[worth.indexOf(Math.max(...worth))];
   }
 
+  /** Nenhum lance normal salva o rei: o bot precisa de um poder. Fica com a saída que deixa a melhor posição. */
+  async #escape(st, shallow, deep) {
+    const outs = (await Promise.all(escapes(st).map(async ({ id, path, state }) => {
+      if (state.turn !== st.turn) { const r = await this.evaluate(state, shallow); return { id, path, uci: null, state, value: r ? -r.cp : -MATE }; }
+      const r = await this.evaluate(state, shallow), legal = legalMoves(state); // poder livre: ainda falta o lance
+      const move = legal.find((m) => toUci(m) === r?.pv[0]) ?? legal[0];
+      return { id, path, uci: toUci(move), move, between: state, state: play(state, move), value: r ? r.cp : -MATE };
+    }))).sort((a, b) => b.value - a.value);
+    if (!outs.length) return null;
+    const sure = (await Promise.all(outs.slice(0, 4).map((o) => this.verify(o, deep)))).filter(Boolean);
+    const score = (o) => soft(o.value) - priceOf(st, o.id, 0);
+    const { id, path, uci, value } = (sure.length ? sure : outs.slice(0, 1)).reduce((a, b) => (score(b) > score(a) ? b : a));
+    return { power: { id, path }, uci, gain: 0, before: -MATE, after: value };
+  }
+
   async #choose(st, mind, past, base) {
     const shallow = Math.max(2, mind.shallow - this.trim), deep = Math.max(3, mind.deep - this.trim);
+    if (!hasMoves(st)) return this.#escape(st, shallow, deep);
     // no Draft, o poder se perde logo: quanto mais perto disso, mais vontade de usar. No último turno ele nunca esquece
     const left = st.draft ? turnsLeft(st, st.turn) : 0, margin = left ? (mind.rush ?? RUSH)[left] : mind.margin, hasty = margin < 0;
     const alert = hasty || Math.random() < mind.notice, ids = alert ? readyPowers(st) : [];
@@ -385,6 +407,9 @@ function spendingUses(st, id) {
     return [{ id, path: a.path, uci: null, state: a.state }];
   });
 }
+
+/** Todos os poderes que ainda salvam o rei de quem levaria mate, sem repetir os que dão no mesmo: [{ id, path, state }]. */
+const escapes = (st) => readyPowers(st).flatMap((id) => spendingUses(st, id));
 
 /** Coroação Temporária: todos os lances que a torre ou o bispo só faria como dama. */
 function crownUses(st) {

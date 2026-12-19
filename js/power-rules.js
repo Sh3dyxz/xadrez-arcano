@@ -285,17 +285,23 @@ const pawnsFit = (before, after, id) => after.board.every((p, i) => p?.type !== 
 /** Todas as formas LEGAIS de usar o poder agora: [{ path, mark, state }]. */
 export function powerActions(st, id) {
   const us = st.turn, isFree = getPower(id).free;
-  if (POINTLESS[id]?.(st) || (!isFree && inCheck(st))) return [];
+  if (POINTLESS[id]?.(st)) return [];
   const legal = ({ next, state }) => pawnsFit(st, next, id) && (isFree
     ? hasMoves(state)          // ainda precisa sobrar um lance normal
-    : !inCheck(state, us)); // não expõe o próprio rei; dar xeque e mate, pode
+    : !inCheck(state, us)); // o próprio rei não termina em xeque: quem já está em xeque só usa o que o salva. Dar xeque e mate, pode
   const list = GENERATORS[id]({ ...st, events: [] }).map(({ path, next, mark }) => ({
     path, mark: mark ?? { from: path[0], to: path[1] ?? path[0] }, next, state: finish(st, id, next),
   }));
-  // abrir portais não mexe em peça nenhuma: se um par pode, todos os outros (são mais de mil) também podem
-  const ok = id === 'portal' && list.length && legal(list[0]) ? list : list.filter(legal);
+  // abrir portais não mexe em peça nenhuma: se um par pode, todos os outros (são mais de mil) também podem, e vice-versa
+  const ok = id === 'portal' ? (list.length && legal(list[0]) ? list : []) : list.filter(legal);
   return isFree ? ok : ok.map((a) => ({ ...a, state: explode(a.state) }));
 }
+
+/** Poderes que a cor da vez pode usar agora (sem olhar se há alvo). */
+export const readyPowers = (st) => (st.powerThisTurn || isBanned(st) || lockedTurns(st, st.turn) ? []
+  : st.powers[st.turn].filter((p) => !p.used).map((p) => p.id));
+/** Quem está na vez não tem lance normal que salve o rei: algum poder salva? Enquanto salvar, não é xeque-mate. */
+export const canEscape = (st) => readyPowers(st).some((id) => powerActions(st, id).length > 0);
 
 /** Diz se o poder pode ser usado agora e, se não, por quê. */
 export function powerStatus(st, color, id) {
@@ -305,9 +311,9 @@ export function powerStatus(st, color, id) {
   if (st.turn !== color) return { ok: false, reason: 'Espere a sua vez.' };
   if (isBanned(st)) return { ok: false, reason: 'O adversário usou Proibição: nenhum poder neste turno.' };
   if (st.powerThisTurn) return { ok: false, reason: 'Só um poder por turno. Agora faça seu lance.' };
-  if (!getPower(id).free && inCheck(st)) return { ok: false, reason: 'Em xeque, só poderes livres podem ser usados.' };
   const actions = powerActions(st, id);
-  return actions.length ? { ok: true, actions } : { ok: false, reason: getPower(id).none ?? 'Nenhum alvo válido nesta posição.' };
+  if (actions.length) return { ok: true, actions };
+  return { ok: false, reason: inCheck(st) ? 'Você está em xeque, e este poder não salva seu rei agora.' : getPower(id).none ?? 'Nenhum alvo válido nesta posição.' };
 }
 /** Quem está na vez foi proibido de usar poderes neste turno? */
 export const isBanned = (st) => st.bans.some((b) => b.color === st.turn);
