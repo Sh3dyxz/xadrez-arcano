@@ -23,13 +23,6 @@ export const POWERS = [
     icon: svg('<path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/>'),
   },
   {
-    id: 'recuo', name: 'Recuo', cost: 1, free: false,
-    desc: 'Um peão seu anda 1 casa para trás. Ele não pode ir para a 1ª fileira nem recupera o avanço duplo.',
-    foe: 'Um peão dele volta 1 casa.',
-    steps: ['Escolha um peão', 'Confirme a casa de trás'],
-    icon: svg('<path d="M12 4v15M6 13l6 6 6-6"/>'),
-  },
-  {
     id: 'roque', name: 'Roque Tardio', cost: 1, free: false,
     desc: 'Faz o roque mesmo que o rei ou a torre já tenham se movido. Os dois precisam estar nas casas originais, com o caminho livre e sem passar por xeque.',
     foe: 'Ele pode rocar mesmo que o rei ou a torre já tenham se movido.',
@@ -49,6 +42,13 @@ export const POWERS = [
     foe: 'Um cavalo dele anda 1 casa em linha reta, para qualquer lado. Não captura.',
     steps: ['Escolha um cavalo', 'Escolha para onde ele vai'],
     icon: svg('<path d="M5 20.5l2.5-2.2A9 9 0 0 1 4 11a8 8 0 0 1 16 0 9 9 0 0 1-3.5 7.3l2.5 2.2h-5.2v-4.3A5 5 0 0 0 16 11a4 4 0 0 0-8 0 5 5 0 0 0 2.2 5.2v4.3z"/>'),
+  },
+  {
+    id: 'recuo', name: 'Recuo', cost: 2, free: true,
+    desc: 'Um peão seu volta 1 casa, e você ainda faz o seu lance. Ele não pode ir para a 1ª fileira nem recupera o avanço duplo.',
+    foe: 'Um peão dele volta 1 casa, e ele ainda faz um lance.',
+    steps: ['Escolha um peão', 'Confirme a casa de trás'],
+    icon: svg('<path d="M12 4v15M6 13l6 6 6-6"/>'),
   },
   {
     id: 'salto', name: 'Salto', cost: 2, free: false,
@@ -107,13 +107,6 @@ export const POWERS = [
     steps: ['Escolha a peça inimiga'],
     none: 'O adversário não tem Escudo nem Trincheira para usar.',
     icon: svg('<circle cx="12" cy="12" r="6.5"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/>'),
-  },
-  {
-    id: 'vinganca', name: 'Vingança', cost: 2, free: true, secret: true,
-    desc: 'Marca em segredo uma peça sua (menos o rei) por 2 turnos do adversário. Se ela for capturada, a peça que a capturou fica congelada no próximo turno dele.',
-    foe: 'Ele marca em segredo uma peça dele, por 2 turnos seus. Se você a capturar, a sua peça fica congelada no seu turno seguinte.',
-    steps: ['Escolha a peça que será vingada'],
-    icon: svg('<path d="M12 2.5l2.5 4.5v7h-5V7zM6.5 14h11M12 14v5.5M10 20.5h4"/>'),
   },
   {
     id: 'muralha', name: 'Muralha', cost: 2, free: false,
@@ -193,6 +186,13 @@ export const POWERS = [
     icon: svg('<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>'),
   },
   {
+    id: 'vinganca', name: 'Vingança', cost: 3, free: true, secret: true,
+    desc: 'Marca em segredo uma peça sua (menos o rei) por 2 turnos do adversário. Se ela for capturada, a peça que a capturou fica congelada por 3 turnos dele. O rei não congela.',
+    foe: 'Ele marca em segredo uma peça dele, por 2 turnos seus. Se você a capturar, a sua peça fica congelada por 3 turnos seus. O rei não congela.',
+    steps: ['Escolha a peça que será vingada'],
+    icon: svg('<path d="M12 2.5l2.5 4.5v7h-5V7zM6.5 14h11M12 14v5.5M10 20.5h4"/>'),
+  },
+  {
     id: 'guardacostas', name: 'Guarda-Costas', cost: 3, free: true,
     desc: 'Um peão seu protege uma peça encostada nele (menos o rei) no próximo turno do adversário. Se ela for capturada, o peão cai no lugar dela, e ela vai para a casa do peão.',
     foe: 'Um peão dele protege uma peça encostada nele no seu próximo turno. Se você a capturar, leva só o peão, e a peça vai para a casa dele.',
@@ -201,8 +201,8 @@ export const POWERS = [
   },
   {
     id: 'portal', name: 'Portal', cost: 3, free: false,
-    desc: 'Abre dois portais em casas vazias, por 4 turnos do adversário. Uma peça sua (menos o rei) que estiver num deles pode ir direto para o outro, se ele estiver vazio. O adversário não pode usá-los.',
-    foe: 'Ele abre dois portais por 4 turnos seus. Uma peça dele que estiver num deles pode ir direto para o outro.',
+    desc: 'Abre dois portais em casas vazias, por 4 turnos do adversário. A primeira peça que parar num deles, sua ou do adversário, sai na hora pelo outro, e os dois se fecham. Um peão não sai na 1ª nem na última fileira: ele fica onde parou.',
+    foe: 'Ele abre dois portais por 4 turnos seus. A primeira peça que parar num deles, sua ou dele, sai na hora pelo outro, e os dois se fecham.',
     steps: ['Escolha a casa do primeiro portal', 'Escolha a casa do segundo portal'],
     icon: svg('<ellipse cx="5.5" cy="12" rx="3" ry="8"/><ellipse cx="18.5" cy="12" rx="3" ry="8"/><path d="M10.5 12h3"/>'),
   },

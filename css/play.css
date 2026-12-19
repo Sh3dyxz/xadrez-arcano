@@ -141,8 +141,6 @@
 #btn-agree { display: none; }
 .is-local #btn-agree { display: block; }
 .is-local #btn-flip { display: none; } /* aqui o tabuleiro já vira sozinho */
-.portal.is-foe i { background: conic-gradient(#a3341f, #ffc3a1, #a3341f, #ffc3a1, #a3341f); box-shadow: 0 0 0 2px #6b1c0f; animation-direction: reverse; }
-.portal.is-foe .fx-badge--portal { background: #a3341f; }
 
 /* =========================================================
    TELAS PEQUENAS (a mesma condição do style.css)

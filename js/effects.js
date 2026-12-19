@@ -24,7 +24,7 @@ export const EFFECTS = [
   },
   {
     id: 'vengeance', good: true, drawn: true, powers: ['vinganca'], name: 'Vingança', got: 'ganhou Vingança',
-    text: 'Por 2 turnos do adversário, quem capturar a peça fica congelado. Ele não sabe em qual ela está.',
+    text: 'Por 2 turnos do adversário, a peça que a capturar fica congelada por 3 turnos. Ele não sabe em qual ela está.',
   },
   {
     id: 'crown', good: true, drawn: true, powers: ['coroacao'], name: 'Coroação Temporária', short: 'Coroação', got: 'ganhou a Coroação',
@@ -36,11 +36,11 @@ export const EFFECTS = [
   },
   {
     id: 'portal', good: true, drawn: false, powers: ['portal'], name: 'Portal',
-    text: 'Liga duas casas, e só as peças do dono podem ir de uma para a outra.',
+    text: 'Liga duas casas: a primeira peça que parar numa delas, de qualquer lado, sai na outra, e ele se fecha.',
   },
   {
     id: 'frozen', good: false, drawn: true, powers: ['congelar'], name: 'Congelada', got: 'ficou congelad@',
-    text: 'A peça não pode se mover no próximo turno do dono.',
+    text: 'A peça não pode se mover no próximo turno do dono. O gelo da Vingança dura 3.',
   },
   {
     id: 'bomb', good: false, drawn: true, rare: true, powers: ['bomba'], name: 'Bomba-Relógio', short: 'Bomba', got: 'ganhou uma bomba',

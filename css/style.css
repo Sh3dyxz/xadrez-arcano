@@ -562,7 +562,15 @@ body.in-game .backdrop__glow { opacity: .6; }
 .fx--guardian { inset: auto 29% 0; height: 42%; }
 .fx--vengeance { inset: 1% auto auto 0; width: 42%; height: 42%; }
 .fx--crown { inset: -9% 27% auto; height: 46%; }
-.portal i { position: absolute; inset: 6%; border-radius: 50%; background: conic-gradient(#4a2fd0, #b7a4ff, #4a2fd0, #b7a4ff, #4a2fd0); -webkit-mask: radial-gradient(circle, transparent 28%, #000 56%); mask: radial-gradient(circle, transparent 28%, #000 56%); box-shadow: 0 0 0 2px #2c1a8a; animation: spin 7s linear infinite; }
+/* Portais: cada par tem a sua cor, para ninguém confundir qual leva a qual */
+.portal { --deep: #4a2fd0; --glow: #b7a4ff; --edge: #2c1a8a; }
+.portal[data-pair="2"] { --deep: #a3341f; --glow: #ffc3a1; --edge: #6b1c0f; }
+.portal[data-pair="3"] { --deep: #14715e; --glow: #9fe9d0; --edge: #0a473a; }
+.portal[data-pair="4"] { --deep: #8a6a12; --glow: #f6dd8a; --edge: #574207; }
+.portal i { position: absolute; inset: 6%; border-radius: 50%; background: conic-gradient(var(--deep), var(--glow), var(--deep), var(--glow), var(--deep)); -webkit-mask: radial-gradient(circle, transparent 28%, #000 56%); mask: radial-gradient(circle, transparent 28%, #000 56%); box-shadow: 0 0 0 2px var(--edge); animation: spin 7s linear infinite; }
+.portal.spawning i { animation: open .26s ease-out, spin 7s linear infinite; }
+.portal.fading i { scale: 0; transition: scale .2s ease-in; }
+@keyframes open { from { scale: 0; } }
 .fx-badges { position: absolute; top: 2%; right: 2%; display: flex; gap: 2px; pointer-events: auto; }
 .fx-badge { min-width: 18px; height: 18px; padding: 0 4px; display: grid; place-items: center; border-radius: 9px; font-size: 11px; font-weight: 700; color: #fff; background: #2b6fc4; box-shadow: 0 0 0 1.5px rgba(255,255,255,.8); }
 .fx-badge--trench { background: #6d5433; }
@@ -572,7 +580,7 @@ body.in-game .backdrop__glow { opacity: .6; }
 .fx-badge--marked { background: #a32a22; }
 .fx-badge--guard { background: #2f7d4f; }
 .fx-badge--vengeance { background: #6d2f8c; }
-.fx-badge--portal { background: #4a2fd0; }
+.fx-badge--portal { background: var(--deep); }
 
 /* Botões de poder compactos: ícone e nome lado a lado, para caber até 6 */
 .game__side .panel:not(.panel--grow) { flex-shrink: 0; }

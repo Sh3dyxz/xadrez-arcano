@@ -11,7 +11,7 @@ import { CODE_LENGTH, newCode, cleanCode } from './rooms.js';
 import { Clock, TIMES, clockText, turnBudget } from './clock.js';
 import { pickBotKit } from './power-values.js';
 import {
-  newGame, legalMoves, play, toSan, inCheck, kingSq, gameResult, canStillMate, sqName, sqIdx, other, DRAFT_TURNS,
+  newGame, legalMoves, play, toSan, inCheck, kingSq, gameResult, canStillMate, sqName, sqIdx, other, onEdge, DRAFT_TURNS, ICE_TURNS,
 } from './rules.js';
 import { sfx, setSound } from './sound.js';
 import { load, store } from './store.js';
@@ -48,7 +48,8 @@ const tidyKit = (ids) => {
   while (totalCost(kit) > MAX_POINTS) kit.pop();
   return kit;
 };
-save.loadout = tidyKit(save.loadout);
+const kept = tidyKit(save.loadout), dropped = save.loadout.filter((id) => getPower(id) && !kept.includes(id)).map((id) => getPower(id).name);
+save.loadout = kept;
 for (const c of ['w', 'b']) save.local.kits[c] = tidyKit(save.local.kits[c]);
 if (save.chaos) save.mode = 'chaos'; // versão antiga: só havia dois modos
 delete save.chaos;
@@ -588,12 +589,14 @@ const board = new Board($('#board'), {
   onMove: (from, to) => playerMove(sqIdx(from), sqIdx(to)),
   onInspect: (sq) => explainEffects(sqIdx(sq)),
   onTarget: (sq) => pickTarget(sqIdx(sq)),
+  onTrip: () => sfx.trip(),
 });
 applyOptions();
 
 /** O que cada efeito faz com a peça, do mais urgente ao menos. mine: a peça é sua; n: turnos que faltam (você só clica no seu turno). */
 const EXPLAIN = {
-  frozen: (mine) => `Peça congelada: ela não se move ${mine ? 'neste turno' : `no próximo turno do ${rival()}`}.`,
+  frozen: (mine, n) => `Peça congelada: ela não se move ${mine ? (n === 1 ? 'neste turno' : `por ${n} turnos, contando este`)
+    : n === 1 ? `no próximo turno do ${rival()}` : `nos próximos ${n} turnos do ${rival()}`}.`,
   bomb: (mine, n) => (mine ? `Há uma bomba neste peão. Ele explode no fim ${n === 1 ? 'deste turno' : `do seu ${n}º turno, contando este`}.`
     : `Há uma bomba neste peão do ${rival()}. Ele explode no fim do ${n === 1 ? 'próximo' : `${n}º`} turno dele.`),
   shield: (mine) => (mine ? `Escudo: o ${rival()} não pode capturar esta peça no próximo turno dele.` : 'Escudo: você não pode capturar esta peça neste turno.'),
@@ -601,19 +604,22 @@ const EXPLAIN = {
     : `Trincheira: você não pode capturar este peão ${n === 1 ? 'neste turno' : `por ${n} turnos, contando este`}. Ele está preso no lugar.`),
   guard: (mine) => (mine ? `Guarda-Costas: se o ${rival()} capturar esta peça, quem cai é o peão encostado nela.` : 'Guarda-Costas: se você capturar esta peça agora, leva só o peão encostado nela.'),
   guardian: () => 'Este peão é o Guarda-Costas de uma peça encostada nele.',
-  vengeance: () => `Vingança: se o ${rival()} capturar esta peça, a dele fica congelada.`,
+  vengeance: () => `Vingança: se o ${rival()} capturar esta peça, a dele fica congelada por ${ICE_TURNS} turnos.`,
   crown: (mine) => `Coroação: ${mine ? 'neste turno' : `no próximo turno do ${rival()}`}, esta peça também anda como dama.`,
   veteran: () => 'Veterano: este peão também captura reto para a frente, e o rei inimigo não pode parar ali.',
   marked: (mine, n) => `Marca do Caçador: esta peça não pode receber Escudo nem Trincheira por ${mine ? plural(n, 'turno seu', 'turnos seus') : plural(n, `turno do ${rival()}`, `turnos do ${rival()}`)}.`,
 };
-/** Conta que efeitos há na peça clicada, sua ou do adversário: por que ela não se move, quando explode... */
+/** Conta que efeitos há na peça clicada, sua ou do adversário (por que ela não se move, quando explode...), ou aonde leva o portal. */
 function explainEffects(i) {
-  const st = game.state, p = st.board[i];
+  const st = game.state, p = st.board[i], portal = st.portals.find((o) => o.squares.includes(i));
   stopExplaining();
-  if (!p) return;
-  const mine = p.color === game.player, loose = mine && p.frozen && legalMoves(st, { from: i }).length > 0; // o gelo derreteu
-  const fx = effectsOn(p, i, st).filter((f) => !(loose && f.kind === 'frozen'));
-  const text = Object.entries(EXPLAIN).map(([kind, say]) => { const f = fx.find((x) => x.kind === kind); return f && say(mine, f.left); }).filter(Boolean).join(' ');
+  let text = '';
+  if (portal) text = `Portal: a primeira peça que parar aqui, de qualquer lado, sai em ${sqName(portal.squares.find((x) => x !== i))}, e ele se fecha.`;
+  else if (p) {
+    const mine = p.color === game.player, loose = mine && p.frozen && legalMoves(st, { from: i }).length > 0; // o gelo derreteu
+    const fx = effectsOn(p, st).filter((f) => !(loose && f.kind === 'frozen'));
+    text = Object.entries(EXPLAIN).map(([kind, say]) => { const f = fx.find((x) => x.kind === kind); return f && say(mine, f.left); }).filter(Boolean).join(' ');
+  }
   if (text) { toast(text, Math.min(7000, 1500 + text.length * 35)); explaining = true; }
 }
 
@@ -625,26 +631,27 @@ const lasting = (until, st) => ({
 });
 
 /** Efeitos que aparecem em cima de uma peça. A Vingança é secreta: só a sua é mostrada. */
-function effectsOn(p, i, st) {
+function effectsOn(p, st) {
   const fx = ['shield', 'trench', 'frozen', 'marked', 'bomb'].filter((k) => p[k]).map((k) => ({ kind: k, ...lasting(p[k], st) }));
   for (const g of st.guards) {
     if (g.piece === p.id) fx.push({ kind: 'guard', ...lasting(g.until, st) });
     if (g.pawn === p.id) fx.push({ kind: 'guardian' });
   }
   for (const v of st.vengeances) if (v.piece === p.id && canSee(v.color, st)) fx.push({ kind: 'vengeance', ...lasting(v.until, st) });
-  for (const o of st.portals) if (o.squares.includes(i)) fx.push({ kind: 'portal', ...lasting(o.until, st) }); // a peça tapa o contador do portal
   return [...fx, ...['veteran', 'crown'].filter((k) => p[k]).map((kind) => ({ kind }))];
 }
 
 function drawState(st, mark) {
   const checked = ['w', 'b'].find((c) => inCheck(st, c)); // uma bomba pode deixar em xeque quem acabou de jogar
-  board.setPosition(st.board.flatMap((p, i) => (p ? [{ id: p.id, square: sqName(i), type: p.type, color: p.color, fx: effectsOn(p, i, st) }] : [])), {
-    lastMove: mark && { from: sqName(mark.from), to: sqName(mark.to) },
+  const trips = st.events.filter((e) => e.power === 'portal' && !e.stays).map(({ id, from, to }) => ({ id, from: sqName(from), to: sqName(to) }));
+  board.setPosition(st.board.flatMap((p, i) => (p ? [{ id: p.id, square: sqName(i), type: p.type, color: p.color, fx: effectsOn(p, st) }] : [])), {
+    lastMove: mark ? [sqName(mark.from), sqName(mark.to), ...trips.map((t) => t.to)] : [],
     check: checked && sqName(kingSq(st, checked)),
     things: [
       ...st.walls.map(({ sq, until }) => ({ kind: 'wall', square: sqName(sq), ...lasting(until, st) })),
-      ...st.portals.flatMap(({ color, squares, until }) => squares.map((sq) => ({ kind: 'portal', square: sqName(sq), foe: color !== game.player, ...lasting(until, st) }))),
+      ...st.portals.flatMap(({ squares, pair, until }) => squares.map((sq) => ({ kind: 'portal', square: sqName(sq), pair, ...lasting(until, st) }))),
     ],
+    trips,
   });
   renderCaptured(st);
 }
@@ -912,13 +919,22 @@ async function passBoard() {
   });
 }
 
-const PIECE_NAME = { p: 'peão', n: 'cavalo', b: 'bispo', r: 'torre', q: 'dama' };
+const PIECE_NAME = { p: 'peão', n: 'cavalo', b: 'bispo', r: 'torre', q: 'dama', k: 'rei' };
+const isShe = (type) => type === 'r' || type === 'q';
+/** "Sua torre" ou "A torre do bot" */
+const whose = (type, mine) => (mine ? `${isShe(type) ? 'Sua' : 'Seu'} ${PIECE_NAME[type]}` : `${isShe(type) ? 'A' : 'O'} ${PIECE_NAME[type]} do ${rival()}`);
 /** O que a sorte deu no modo Chaos. Da Vingança do outro lado só se sabe que existe, não em que peça. */
 function luckNews(st, { effect: id, color, sq }) {
-  const effect = getEffect(id), mine = color === game.player, { type } = st.board[sq], she = type === 'r' || type === 'q';
+  const effect = getEffect(id), mine = color === game.player, { type } = st.board[sq];
   if (id === 'vengeance' && !canSee(color)) return { text: `Uma peça ${mine ? 'sua' : `do ${rival()}`} ganhou Vingança secreta.`, square: null, effect };
-  const who = mine ? `${she ? 'Sua' : 'Seu'} ${PIECE_NAME[type]} de ${sqName(sq)}` : `${she ? 'A' : 'O'} ${PIECE_NAME[type]} do ${rival()} em ${sqName(sq)}`;
-  return { text: `${who} ${effect.got.replace('@', she ? 'a' : 'o')}.`, square: sqName(sq), effect };
+  return { text: `${whose(type, mine)} ${mine ? 'de' : 'em'} ${sqName(sq)} ${effect.got.replace('@', isShe(type) ? 'a' : 'o')}.`, square: sqName(sq), effect };
+}
+/** Alguém usou um portal no turno que acabou de terminar? */
+const tripped = (st) => st.events.some((e) => e.power === 'portal');
+/** Quem atravessou o portal, ou por que ele se fechou sem levar ninguém. */
+function portalNews({ color, type, from, to, stays }) {
+  const why = type === 'p' && onEdge(to) ? `um peão não pode sair em ${sqName(to)}` : 'as duas pontas foram ocupadas de uma vez';
+  return { text: stays ? `O portal se fechou: ${why}.` : `${whose(type, color === game.player)} entrou no portal em ${sqName(from)} e saiu em ${sqName(to)}.`, square: null };
 }
 
 /** O que aconteceu sozinho no turno que terminou: [{ text, square, boom, effect }]. effect: sorteado no modo Chaos. */
@@ -926,6 +942,7 @@ function happenings(st) {
   return st.events.flatMap((event) => {
     const { power, color, id, sq, safe } = event;
     if (power === 'chaos') return [luckNews(st, event)];
+    if (power === 'portal') return [portalNews(event)];
     const i = sq ?? st.board.findIndex((p) => p?.id === id);
     if (i < 0) return []; // a peça nem está mais no tabuleiro
     const mine = color === game.player, where = sqName(i);
@@ -933,7 +950,8 @@ function happenings(st) {
     if (power === 'guardacostas') {
       text = mine ? `Guarda-Costas: o peão caiu no lugar da sua peça, que foi para ${where}.` : `Guarda-Costas: você levou só o peão, e a peça escapou para ${where}.`;
     } else if (power === 'vinganca') {
-      text = mine ? `Vingança: a peça que capturou a sua ficou congelada em ${where}.` : `Era a peça da Vingança! A sua, em ${where}, fica congelada no seu próximo turno.`;
+      text = mine ? `Vingança: a peça que capturou a sua ficou congelada em ${where} por ${ICE_TURNS} turnos.`
+        : `Era a peça da Vingança! A sua, em ${where}, fica congelada nos seus próximos ${ICE_TURNS} turnos.`;
     } else if (safe) text = `A bomba explodiu, mas a proteção salvou o peão de ${where}.`;
     else {
       text = `A bomba explodiu: ${mine ? 'você' : `o ${rival()}`} perdeu o peão de ${where}.`;
@@ -996,12 +1014,13 @@ async function botTurn() {
   }
   const t0 = performance.now(), left = timeLeft();
   const plan = await bot.choose(state, game.history.map((h) => h.state), left);
-  await pause(hurry(450) - (performance.now() - t0)); // para o lance do bot não parecer instantâneo
+  const beat = tripped(state) ? 1000 : 450; // o lance do bot não pode parecer instantâneo, nem atropelar uma viagem pelo portal
+  await pause(hurry(beat) - (performance.now() - t0));
   if (stale()) return;
 
-  if (plan.power) {
+  const action = plan.power && findPower(state, plan.power);
+  if (action) {
     const { id, path } = plan.power;
-    const action = findPower(state, plan.power);
     announcePower(id, path);
     if (!getPower(id).free) setThinking(false);
     if (applyPower(id, action, benefit(plan))) return;
@@ -1009,7 +1028,7 @@ async function botTurn() {
     if (stale()) return;
   }
   setThinking(false);
-  commitMove(findMove(game.state, plan.uci));
+  commitMove(findMove(game.state, plan.uci) ?? legalMoves(game.state)[0]); // aconteça o que acontecer, a partida continua
 }
 
 /** O que o bot esperava conseguir com o poder; aparece ao passar o mouse na lista de lances. */
@@ -1048,7 +1067,7 @@ function renderDraft() {
   if (key !== draft.key) { // escolha nova: primeiro você vê o lance do bot. O seu relógio espera
     clearTimeout(draft.timer);
     Object.assign(draft, { key, view: 'wait', hold: true });
-    draft.timer = setTimeout(openDraft, 800);
+    draft.timer = setTimeout(openDraft, tripped(game.state) ? 1500 : 800); // um portal leva mais tempo para ser visto
   }
   box.hidden = draft.view !== 'cards' || game.viewPly !== null;
 }
@@ -1338,7 +1357,7 @@ function renderFoePowers() {
   // Vingança ativa: o segredo é a peça, não o prazo. A do modo Chaos aparece mesmo que ele não tenha esse poder
   const secret = Math.max(0, ...st.vengeances.filter((v) => v.color === foe).map((v) => lasting(v.until, st).left));
   const kit = st.powers[foe].map(({ id, used }) => ({ ...getPower(id), used, left: used && getPower(id).secret ? secret : 0 }));
-  if (secret && !kit.some((p) => p.left)) kit.push({ ...getPower('vinganca'), left: secret, foe: 'Ele tem uma peça marcada em segredo. Se você a capturar, a sua peça fica congelada no seu turno seguinte.' });
+  if (secret && !kit.some((p) => p.left)) kit.push({ ...getPower('vinganca'), left: secret, foe: `Ele tem uma peça marcada em segredo. Se você a capturar, a sua peça fica congelada por ${ICE_TURNS} turnos seus.` });
   $('#foe-powers').innerHTML = kit.map((p) => {
     const when = p.left ? `Em ação por mais ${plural(p.left, 'turno seu', 'turnos seus')}` : p.used ? 'Já usado'
       : locked > 0 ? `Liberado no ${LOCKED_TURNS + 1}º turno dele` : banned ? 'Proibido até o fim do turno dele'
@@ -1482,3 +1501,7 @@ $('#btn-result-menu').addEventListener('click', () => { $('#modal-result').hidde
 setTimeout(() => bot.warmUp(), 300);
 setHistory('replaceState', null); // recarregou a página fora do menu: começa do zero
 show('menu');
+if (dropped.length) { // os preços mudaram desde a última vez
+  persist();
+  toast(`${dropped.join(' e ')} ${dropped.length > 1 ? 'saíram' : 'saiu'} do seu inventário: alguns poderes mudaram de preço, e só cabem ${MAX_POINTS} pontos.`, 7000);
+}

@@ -11,6 +11,8 @@
 
 /** Modo Draft (ver draft.js): a cada quantos turnos cada jogador escolhe um poder novo. */
 export const DRAFT_TURNS = 3;
+/** Vingança: por quantos turnos do dono fica congelada a peça que capturou. */
+export const ICE_TURNS = 3;
 
 export const sqName = (i) => 'abcdefgh'[i & 7] + ((i >> 3) + 1);
 export const sqIdx = (s) => 'abcdefgh'.indexOf(s[0]) + (+s[1] - 1) * 8;
@@ -40,11 +42,11 @@ export const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0
 /** Efeitos que não ficam numa peça. "until" é o último turno em que cada um ainda vale. */
 export const NO_EFFECTS = {
   walls: [],      // Muralha e Rastro: { sq, until }
-  portals: [],    // Portal: { color, squares: [a, b], until }
+  portals: [],    // Portal: { color, squares: [a, b], pair, until }. pair: número do par, para saber qual leva a qual
   guards: [],     // Guarda-Costas: { piece, pawn, until }, com os ids das duas peças
   vengeances: [], // Vingança: { color, piece, until }, com o id da peça marcada (null = segredo do outro)
   bans: [],       // Proibição: { color, until }, em que color é quem está proibido
-  events: [],     // o que aconteceu sozinho no último turno (bomba, Guarda-Costas, Vingança, sorteio do Chaos)
+  events: [],     // o que aconteceu sozinho no último turno (bomba, Guarda-Costas, Vingança, portal, sorteio do Chaos)
 };
 const LASTING = ['walls', 'portals', 'guards', 'vengeances', 'bans'];
 /** O estado como esta cor o conhece: a Vingança é secreta, e o outro lado só sabe que ela está ativa. */
@@ -192,9 +194,9 @@ export function capture(st, sq, by = null) {
     board[post] = { ...prey, hasMoved: true };
     events.push({ power: 'guardacostas', color: prey.color, id: prey.id });
   }
-  // Vingança: quem capturou fica congelado no próximo turno dele (o rei nunca é afetado)
+  // Vingança: quem capturou fica congelado nos próximos turnos dele (o rei nunca é afetado)
   if (by != null && board[by].type !== 'k' && vengeances.some((v) => v.piece === lost.id)) {
-    board[by] = { ...board[by], frozen: st.turnNo + 2 };
+    board[by] = { ...board[by], frozen: st.turnNo + 2 * ICE_TURNS };
     vengeances = vengeances.filter((v) => v.piece !== lost.id);
     events.push({ power: 'vinganca', color: lost.color, id: board[by].id });
   }
@@ -207,6 +209,30 @@ export function promoted(p, type) {
   const { trench, bomb, veteran, ...rest } = p;
   return { ...rest, type, hasMoved: true };
 }
+
+// ---------- portais ----------
+/**
+ * Quem parar num portal, de qualquer lado, sai na hora pelo outro, e o par se fecha. Vale para lances e para poderes.
+ * Ele só se fecha, sem levar ninguém (stays), se um peão fosse sair na 1ª ou na última fileira, ou se as duas pontas
+ * forem ocupadas de uma vez (no roque ou na Marcha Dupla). Assim, nunca há uma peça em cima de um portal aberto.
+ */
+export function warp(st) {
+  const used = st.portals.filter(({ squares }) => squares.some((i) => st.board[i]));
+  if (!used.length) return st;
+  const board = st.board.slice(), events = [...st.events];
+  for (const { squares: [a, b] } of used) {
+    const [from, to] = board[a] ? [a, b] : [b, a], { id, type, color } = board[from];
+    const stays = !!board[to] || (type === 'p' && onEdge(to));
+    if (!stays) { board[to] = { ...board[from], hasMoved: true }; board[from] = null; }
+    events.push({ power: 'portal', color, id, type, from, to, stays });
+  }
+  // um peão que volta com o Recuo pode sair bem na casa do en passant: aí ele não vale mais
+  return { ...st, board, events, portals: st.portals.filter((o) => !used.includes(o)), ep: st.ep != null && board[st.ep] ? null : st.ep };
+}
+/** Este lance faz alguma peça atravessar um portal? */
+export const travels = (st, m) => st.portals.length > 0 && advance(st, m).events.some((e) => e.power === 'portal' && !e.stays);
+/** Casa em que a peça fica depois do lance: a outra ponta, se ela parar num portal. */
+export const landing = (st, m) => (st.portals.length ? advance(st, m).events.find((e) => e.power === 'portal' && e.from === m.to && !e.stays)?.to : null) ?? m.to;
 
 // ---------- lances ----------
 function pseudoMoves(st, onlyFrom) {
@@ -241,19 +267,11 @@ function pseudoMoves(st, onlyFrom) {
       // Coroação Temporária: a torre ganha as diagonais, e o bispo as linhas retas
       if (p.crown) reach(rays(st, i, p.type === 'r' ? DIAG : ORTHO), { crown: true });
     }
-    if (p.type === 'k') {
-      if (p.hasMoved) continue;
+    if (p.type === 'k' && !p.hasMoved) {
       for (const side of ['k', 'q']) {
         const c = castle(st, us, side);
         if (c) out.push({ from: c.from, to: c.to, castle: side });
       }
-      continue; // o rei não usa portais
-    }
-    for (const { color, squares } of st.portals) {
-      if (color !== us || !squares.includes(i)) continue;
-      const t = squares.find((x) => x !== i);
-      const fits = isEmpty(st, t) && !(p.type === 'p' && onEdge(t));
-      if (fits && !out.some((m) => m.from === i && m.to === t)) out.push({ from: i, to: t, portal: true });
     }
   }
   return out;
@@ -272,7 +290,8 @@ function advance(st, m) {
     board[b] = { ...board[a], hasMoved: true };
     board[a] = null;
   }
-  return { ...after, ep: m.double ?? null, half: p.type === 'p' || m.capSq != null ? 0 : st.half + 1 };
+  const next = warp({ ...after, half: p.type === 'p' || m.capSq != null ? 0 : st.half + 1 });
+  return { ...next, ep: m.double != null && next.board[m.to]?.id === p.id ? m.double : null }; // se um portal levou o peão, não há en passant
 }
 
 /** Fim do turno: quebra escudos, expira efeitos e passa a vez. */
@@ -321,7 +340,11 @@ export function explode(st) {
 }
 
 /** Devolve o estado depois do lance, já com a vez passada. Não confere a legalidade. */
-export const play = (st, m) => explode(endTurn(advance(st, m)));
+export function play(st, m) {
+  const next = advance(st, m);
+  // o que um poder livre causou neste turno, antes do lance, também conta como acontecido nele
+  return explode(endTurn(st.powerThisTurn ? { ...next, events: [...st.events, ...next.events] } : next));
+}
 
 const thaw = (st) => ({ ...st, board: st.board.map((p) => (p?.frozen ? { ...p, frozen: undefined } : p)) });
 
@@ -368,8 +391,11 @@ export function positionKey(st) {
   return `${b}${st.turn}${epUsable ? st.ep : ''}|${LASTING.map((k) => (st[k].length ? JSON.stringify(st[k]) : ''))}`;
 }
 
+const holds = (st, c, id) => st.powers[c].some((p) => p.id === id && !p.used);
 /** Com um Renascimento ainda disponível, um peão pode voltar: a partida não está morta. */
-const revives = (st, c) => st.captured[c].includes('p') && st.powers[c].some((p) => p.id === 'renascimento' && !p.used);
+const revives = (st, c) => st.captured[c].includes('p') && holds(st, c, 'renascimento');
+/** Um portal pode mudar um bispo de cor de casa, e a Metamorfose o transforma em cavalo. */
+const reshapes = (st) => st.portals.length > 0 || ['w', 'b'].some((c) => holds(st, c, 'portal') || holds(st, c, 'metamorfose'));
 
 /**
  * O tempo do adversário acabou: esta cor vence? Regra da FIDE (6.9): não, se ela não tem como dar xeque-mate
@@ -388,7 +414,7 @@ export function canStillMate(st, color) {
   // só um cavalo: precisa que outra peça do adversário tire casas do próprio rei, e a dama não consegue
   if (own[0] === 'n') return foe.some((t) => t !== 'q');
   // só bispos: precisa de alguém que ocupe as casas da outra cor
-  return shades.size > 1 || foe.some((t) => t === 'p' || t === 'n');
+  return shades.size > 1 || foe.some((t) => t === 'p' || t === 'n') || (own.length + foe.filter((t) => t === 'b').length > 1 && reshapes(st));
 }
 
 function insufficientMaterial(st) {
@@ -396,7 +422,7 @@ function insufficientMaterial(st) {
   const rest = [];
   st.board.forEach((p, i) => { if (p && p.type !== 'k') rest.push({ t: p.type, shade: ((i & 7) + (i >> 3)) % 2 }); });
   if (rest.length <= 1) return rest.every((x) => x.t === 'b' || x.t === 'n');
-  return rest.every((x) => x.t === 'b' && x.shade === rest[0].shade);
+  return rest.every((x) => x.t === 'b' && x.shade === rest[0].shade) && !reshapes(st);
 }
 
 /** history: estados do fim de cada turno (o atual por último). Retorna null ou o motivo do fim. */
@@ -417,13 +443,12 @@ export function gameResult(st, history = []) {
 // ---------- texto ----------
 export const toUci = (m) => sqName(m.from) + sqName(m.to) + (m.promotion || '');
 
-/** Notação do lance (ex.: Nf3, exd5, O-O, e8=Q+). */
+/** Notação do lance (ex.: Nf3, exd5, O-O, e8=Q+, Rh3→c8). */
 export function toSan(st, m) {
   const p = st.board[m.from], letter = p.type === 'p' ? '' : p.type.toUpperCase();
   const takes = m.capSq != null ? 'x' : '';
   let s;
   if (m.castle) s = m.castle === 'k' ? 'O-O' : 'O-O-O';
-  else if (m.portal) s = `${letter}${sqName(m.from)}→${sqName(m.to)}`;
   else if (m.crown) s = letter + sqName(m.from) + takes + sqName(m.to);
   else if (p.type === 'p') {
     s = (takes && sqName(m.from)[0] + takes) + sqName(m.to) + (m.promotion ? '=' + m.promotion.toUpperCase() : '');
@@ -437,6 +462,8 @@ export function toSan(st, m) {
     }
     s = letter + dis + takes + sqName(m.to);
   }
+  const at = landing(st, m);
+  if (at !== m.to) s += `→${sqName(at)}`; // entrou no portal e saiu do outro lado
   const next = play(st, m);
   if (inCheck(next)) s += hasMoves(next) ? '+' : '#';
   return s;
@@ -470,12 +497,15 @@ const misplaced = (p, i) => p?.type === 'p' && onEdge(i);
 const doomed = (st, p, i) => !!p?.bomb && Math.max(p.shield ?? 0, p.trench ?? 0) <= p.bomb
   && 8 - relRank(i, p.color) > ((p.bomb - st.turnNo) >> 1) + 1;
 
+/** Peão que voltou para a 2ª fileira: o Stockfish acha que ele ainda tem o avanço duplo. */
+const halted = (st, p, i) => p.type === 'p' && p.hasMoved && p.color === st.turn && relRank(i, p.color) === 2
+  && isEmpty(st, step(i, 0, forward(p.color))) && isEmpty(st, step(i, 0, 2 * forward(p.color)));
+
 /** O Stockfish entende sozinho os lances possíveis agora? Se não, ele precisa da engineView. */
 export function isPlain(st) {
   const us = st.turn;
-  if (st.walls.length || st.guards.length) return false;
-  if (st.portals.some((o) => o.color === us && o.squares.some((i) => st.board[i]?.color === us))) return false;
-  const odd = (p, i) => p.shield || p.trench || p.frozen || p.crown || doomed(st, p, i) || misplaced(p, i)
+  if (st.walls.length || st.guards.length || st.portals.length) return false;
+  const odd = (p, i) => p.shield || p.trench || p.frozen || p.crown || doomed(st, p, i) || misplaced(p, i) || halted(st, p, i)
     || (p.veteran && p.color === us && st.board[step(i, 0, forward(us))]);
   // um veterano inimigo tira do nosso rei uma casa que o Stockfish acha livre
   const king = kingSq(st, us), barred = (p, i) => p.veteran && p.color !== us && [king, ...neighbors(king)].includes(veteranHit(st, i));
@@ -485,15 +515,14 @@ export function isPlain(st) {
 
 /**
  * No próximo turno de quem NÃO está na vez, algum efeito vai mudar o que dá para fazer? Uma peça presa
- * no gelo ou que vai andar como dama, um portal pronto para ser usado, um veterano com alguém na frente:
+ * no gelo ou que vai andar como dama, um portal ao alcance de alguém, um veterano com alguém na frente:
  * o Stockfish não vê nada disso.
  */
 export function lurks(st) {
-  const them = other(st.turn), at = (i) => st.board[i]?.color === them && st.board[i].type !== 'k';
+  const them = other(st.turn), theirs = { ...st, turn: them, ep: null };
   const faces = (i) => { const v = st.board[step(i, 0, forward(them))]; return v?.color === st.turn && v.type !== 'k'; };
   return st.board.some((p, i) => p?.color === them && (p.frozen > st.turnNo || p.crown > st.turnNo || (p.veteran && faces(i))))
-    || st.portals.some(({ color, squares: [a, b], until }) => color === them && until > st.turnNo
-      && ((at(a) && isEmpty(st, b)) || (at(b) && isEmpty(st, a))));
+    || (st.portals.some((o) => o.until > st.turnNo) && pseudoMoves(theirs).some((m) => travels(theirs, m)));
 }
 
 /**
@@ -506,14 +535,14 @@ export function lurks(st) {
  *    explodir já conta como perdido, e o peão na 1ª fileira sai do tabuleiro ou vira outra peça.
  *    Testamos algumas traduções e ficamos com a que preserva mais lances;
  *  - bias: quanto somar à nota dele para descontar as peças inventadas ou retiradas;
- *  - odd: os lances legais que ele não conhece, ou cujo resultado erraria (pular pelo portal,
+ *  - odd: os lances legais que ele não conhece, ou cujo resultado erraria (entrar num portal,
  *    capturar uma peça com Guarda-Costas...). Esses precisam ser avaliados um por um.
  * fen = null quando nenhuma tradução serve.
  */
 export function engineView(st, { legal = legalMoves(st), solid = st.walls.some((w) => w.until > st.turnNo) } = {}) {
   const us = st.turn, them = other(us);
   const altered = (i) => { const p = st.board[i]; return p && (doomed(st, p, i) || misplaced(p, i) || guardOf(st, p)); };
-  const wanted = legal.filter((m) => !altered(m.from) && !(m.capSq != null && altered(m.capSq))).map(toUci);
+  const wanted = legal.filter((m) => !altered(m.from) && !(m.capSq != null && altered(m.capSq)) && !travels(st, m)).map(toUci);
 
   /** Troca por outra peça (ou tira, com type = null) tudo que passar no teste. */
   const recast = ({ board, bias }, test, type) => {
@@ -556,8 +585,8 @@ export function engineView(st, { legal = legalMoves(st), solid = st.walls.some((
     };
     if (inCheck(c, them)) continue;
     const known = new Set(legalMoves(c).map(toUci));
-    const moves = wanted.filter((m) => known.has(m));
-    if (moves.length > best.moves.length) best = { fen: toFen(c), moves, bias, exact: moves.length === known.size };
+    const moves = wanted.filter((m) => known.has(m)), exact = moves.length === known.size && !c.board.some((p, i) => p && halted(c, p, i));
+    if (moves.length > best.moves.length) best = { fen: toFen(c), moves, bias, exact };
     if (best.moves.length === wanted.length) break;
   }
   const seen = new Set(best.moves);

@@ -10,7 +10,7 @@
 
 import {
   step, forward, relRank, onEdge, other, neighbors, isEmpty, isImmune, isStuck, attacksFrom, capture, promoted,
-  castle, inCheck, kingSq, hasMoves, legalMoves, endTurn, explode, SLIDES, ORTHO,
+  castle, inCheck, kingSq, hasMoves, legalMoves, endTurn, explode, warp, SLIDES, ORTHO,
 } from './rules.js';
 import { getPower } from './powers.js';
 import { picksNext } from './draft.js';
@@ -43,6 +43,9 @@ const own = (st, types, test = () => true) => squares(st, (p) => p.color === st.
 const foes = (st, types) => squares(st, (p) => p.color !== st.turn && types.includes(p.type));
 const free = (p) => !isStuck(p); // congelada ou na trincheira, a peça não sai do lugar
 const empties = (st, list) => list.filter((t) => t >= 0 && isEmpty(st, t));
+const everywhere = (st) => empties(st, st.board.map((_, i) => i));
+/** Casas em que dá para colocar alguma coisa: vazias e sem portal, seja de quem for. */
+const vacant = (st) => { const taken = st.portals.flatMap((o) => o.squares); return everywhere(st).filter((i) => !taken.includes(i)); };
 /** Há na casa uma peça inimiga que pode ser capturada? spared: tipos que escapam. */
 const prey = (st, i, spared = 'k') => {
   const v = st.board[i];
@@ -56,7 +59,8 @@ const GENERATORS = {
   },
 
   recuo(st) {
-    return own(st, 'p', free).flatMap((i) => empties(st, [step(i, 0, -forward(st.turn))]).map((t) => go(st, i, t)));
+    // um peão andou: a contagem dos 50 lances recomeça
+    return own(st, 'p', free).flatMap((i) => empties(st, [step(i, 0, -forward(st.turn))]).map((t) => go({ ...st, half: 0 }, i, t)));
   },
 
   roque(st) {
@@ -109,7 +113,7 @@ const GENERATORS = {
 
   muralha(st) {
     const near = neighbors(kingSq(st, other(st.turn)));
-    return empties(st, st.board.map((_, i) => i)).filter((i) => !near.includes(i))
+    return vacant(st).filter((i) => !near.includes(i))
       .map((i) => ({ path: [i], next: { ...st, walls: [...st.walls, { sq: i, until: st.turnNo + 3 }] } }));
   },
 
@@ -121,7 +125,7 @@ const GENERATORS = {
     const us = st.turn, lost = st.captured[us], k = lost.indexOf('p');
     if (k < 0) return [];
     const captured = { ...st.captured, [us]: lost.filter((_, j) => j !== k) };
-    return empties(st, st.board.map((_, i) => i)).filter((i) => relRank(i, us) === 2)
+    return everywhere(st).filter((i) => relRank(i, us) === 2)
       .map((i) => ({ path: [i], next: { ...newPawn(st, i, false), captured } }));
   },
 
@@ -184,10 +188,10 @@ const GENERATORS = {
   },
 
   portal(st) {
-    const taken = st.portals.flatMap((o) => o.squares); // uma casa só pode ter um portal, seja de quem for
-    const open = empties(st, st.board.map((_, i) => i)).filter((i) => !taken.includes(i));
+    const open = vacant(st);
+    let pair = 1; while (st.portals.some((o) => o.pair === pair)) pair++; // o primeiro número livre
     return open.flatMap((a) => open.filter((b) => b !== a).map((b) => ({
-      path: [a, b], next: { ...st, portals: [...st.portals, { color: st.turn, squares: [a, b], until: st.turnNo + 7 }] },
+      path: [a, b], next: { ...st, portals: [...st.portals, { color: st.turn, squares: [a, b], pair, until: st.turnNo + 7 }] },
     })));
   },
 
@@ -222,7 +226,8 @@ const GENERATORS = {
   },
 
   congelar(st) {
-    return foes(st, 'pnbr').map((i) => tag(st, i, { frozen: st.turnNo + 1 }));
+    // o gelo da Vingança dura mais: congelar de novo a mesma peça só o encurtaria
+    return foes(st, 'pnbr').filter((i) => !st.board[i].frozen).map((i) => tag(st, i, { frozen: st.turnNo + 1 }));
   },
 
   coroacao(st) {
@@ -260,11 +265,11 @@ export function luckyUses(st, id) {
     .filter(({ state }) => inCheck(state) === inCheck(st)); // um poder pode dar xeque; a sorte, não
 }
 
-/** Estado depois de usar o poder: marcado como gasto e, se gasta turno, com a vez passada. */
+/** Estado depois de usar o poder: marcado como gasto e, se gasta turno, com a vez passada. Quem parou num portal já saiu do outro lado. */
 function finish(st, id, next) {
   const us = st.turn;
   const done = {
-    ...next,
+    ...warp(next),
     powers: { ...st.powers, [us]: st.powers[us].map((p) => (p.id === id ? { ...p, used: true } : p)) },
     lastPower: { ...st.lastPower, [us]: id },
     powerThisTurn: true,
@@ -272,7 +277,7 @@ function finish(st, id, next) {
   return getPower(id).free ? done : endTurn({ ...done, ep: null, half: 0 });
 }
 
-/** Nenhum poder leva um peão à 1ª fileira do dono nem à última. Só a Troca Real pode usar a 1ª. */
+/** Nenhum poder leva um peão à 1ª fileira do dono nem à última, nem para entrar num portal. Só a Troca Real pode usar a 1ª. */
 const pawnsFit = (before, after, id) => after.board.every((p, i) => p?.type !== 'p' || !onEdge(i)
   || before.board[i]?.id === p.id || (id === 'trocareal' && relRank(i, p.color) === 1));
 
@@ -280,11 +285,11 @@ const pawnsFit = (before, after, id) => after.board.every((p, i) => p?.type !== 
 export function powerActions(st, id) {
   const us = st.turn, isFree = getPower(id).free;
   if (POINTLESS[id]?.(st) || (!isFree && inCheck(st))) return [];
-  const legal = ({ state }) => (isFree
-    ? hasMoves(state)                                              // ainda precisa sobrar um lance normal
-    : !inCheck(state, us) && pawnsFit(st, state, id)); // não expõe o próprio rei; dar xeque e mate, pode
+  const legal = ({ next, state }) => pawnsFit(st, next, id) && (isFree
+    ? hasMoves(state)          // ainda precisa sobrar um lance normal
+    : !inCheck(state, us)); // não expõe o próprio rei; dar xeque e mate, pode
   const list = GENERATORS[id]({ ...st, events: [] }).map(({ path, next, mark }) => ({
-    path, mark: mark ?? { from: path[0], to: path[1] ?? path[0] }, state: finish(st, id, next),
+    path, mark: mark ?? { from: path[0], to: path[1] ?? path[0] }, next, state: finish(st, id, next),
   }));
   // abrir portais não mexe em peça nenhuma: se um par pode, todos os outros (são mais de mil) também podem
   const ok = id === 'portal' && list.length && legal(list[0]) ? list : list.filter(legal);

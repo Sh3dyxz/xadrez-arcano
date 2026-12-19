@@ -2,9 +2,10 @@
 // ele precisa ganhar agora mais do que espera ganhar esperando.
 //
 // Os números vieram de partidas de treino (testes/laboratorio.html): 120 com os primeiros
-// poderes, 120 com os novos e 120 só com a Bomba-Relógio. Em cada turno o bot anotou quanto
-// ganharia com o melhor uso de cada poder; o preço é o ganho médio de quem espera pela melhor
-// hora, medido em chance de vitória e convertido para centésimos de peão.
+// poderes, 120 com os novos, 120 só com a Bomba-Relógio e 120 com o Recuo e a Vingança depois que
+// eles mudaram. Em cada turno o bot anotou quanto ganharia com o melhor uso de cada poder; o preço
+// é o ganho médio de quem espera pela melhor hora, medido em chance de vitória e convertido para
+// centésimos de peão.
 
 import { POWERS, MAX_POINTS, totalCost } from './powers.js';
 
@@ -15,10 +16,11 @@ const PRICE = {
   lanca: [234, 174, 126, 86, 63, 12],
   escudo: [226, 201, 173, 166, 127, 54],
   coroacao: [184, 174, 159, 165, 131, 80],
+  recuo: [175, 162, 141, 126, 125, 36],
   cerco: [168, 133, 105, 92, 71, 16],
   camelo: [153, 130, 91, 62, 41, 21],
-  vinganca: [149, 143, 129, 106, 83, 24],
   bateevolta: [140, 106, 79, 51, 25, 9],
+  vinganca: [136, 126, 117, 85, 64, 14],
   bomba: [126, 98, 78, 66, 62, 69],
   guardacostas: [101, 87, 83, 63, 34, 4],
   divisao: [99, 102, 93, 90, 82, 44],
@@ -35,7 +37,6 @@ const PRICE = {
   rastro: [42, 42, 39, 38, 46, 23],
   trote: [40, 34, 27, 21, 21, 28],
   kamikaze: [33, 29, 25, 19, 16, 5],
-  recuo: [30, 29, 26, 27, 25, 9],
   empurrao: [27, 27, 25, 25, 25, 20],
   veterano: [25, 22, 19, 16, 15, 5],
   promocao: [20, 20, 20, 20, 20, 12],
@@ -76,6 +77,7 @@ const DRAFT_PRICE = {
   escudo: [[77, 65, 34], [100, 87, 49]],
   bomba: [[79, 38, 16], [93, 49, 21]],
   divisao: [[31, 45, 48], [41, 58, 61]],
+  recuo: [[36, 46, 36], [48, 61, 45]],
   coroacao: [[19, 44, 38], [33, 62, 54]],
   cerco: [[29, 28, 14], [44, 43, 19]],
   camelo: [[33, 30, 7], [45, 41, 10]],
@@ -83,7 +85,7 @@ const DRAFT_PRICE = {
   bateevolta: [[33, 14, 1], [45, 21, 2]],
   renascimento: [[12, 22, 41], [17, 31, 51]],
   guardacostas: [[14, 18, 6], [20, 27, 10]],
-  vinganca: [[11, 16, 17], [21, 25, 28]],
+  vinganca: [[13, 19, 10], [23, 31, 16]],
   metamorfose: [[24, 9, 4], [32, 13, 7]],
   marcha: [[13, 11, 7], [21, 16, 11]],
   trocareal: [[16, 8, 2], [22, 14, 4]],
@@ -98,7 +100,6 @@ const DRAFT_PRICE = {
   empurrao: [[1, 2, 3], [2, 4, 4]],
   veterano: [[1, 2, 2], [2, 4, 3]],
   promocao: [[0, 3, 6], [1, 5, 9]],
-  recuo: [[1, 3, 3], [1, 4, 5]],
   roque: [[0, 1, 0], [0, 2, 0]],
   proibicao: [[8, 8, 5], [14, 14, 8]], // estes três o treino não mede
   marca: [[8, 8, 5], [14, 14, 8]],

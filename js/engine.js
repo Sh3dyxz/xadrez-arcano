@@ -134,18 +134,22 @@ export class EnginePool {
 
   close() { this.drop(); for (const s of this.all) s.engine.close(); this.idle = []; }
 
-  #dispatch() { while (this.idle.length && this.queue.length) this.#work(this.idle.pop(), this.queue.shift()); }
+  #dispatch() {
+    while (this.idle.length && this.queue.length) {
+      const job = this.queue.shift();
+      if (performance.now() >= job.deadline) job.resolve(null); // já venceu. São resolvidas aqui, uma a uma: podem ser milhares
+      else this.#work(this.idle.pop(), job);
+    }
+  }
 
   async #work(slot, job) {
     let result = null;
-    if (performance.now() < job.deadline) {
-      try {
-        if (slot.epoch !== this.epoch) { slot.engine.send('setoption name Clear Hash'); slot.epoch = this.epoch; }
-        result = await slot.engine.analyse(job.fen, job.go, job.only);
-      } catch {
-        slot.engine.close(); // caiu: troca por um novo
-        slot.engine = new Engine({ hash: 8 });
-      }
+    try {
+      if (slot.epoch !== this.epoch) { slot.engine.send('setoption name Clear Hash'); slot.epoch = this.epoch; }
+      result = await slot.engine.analyse(job.fen, job.go, job.only);
+    } catch {
+      slot.engine.close(); // caiu: troca por um novo
+      slot.engine = new Engine({ hash: 8 });
     }
     this.idle.push(slot);
     job.resolve(result);

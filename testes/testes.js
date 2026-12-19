@@ -1,7 +1,7 @@
 // Abra http://localhost:8777/testes/index.html com o jogo rodando para conferir as regras.
 // Para rodar só alguns: ?so=Portal|Bomba (pedaços do nome, separados por |)
 import {
-  fromFen, newGame, legalMoves, play, endTurn, sqIdx, sqName, toUci, toSan, toFen, inCheck, isAttacked, kingSq, gameResult, engineView, isPlain, lurks, hasMoves, hideSecrets, other, relRank, canStillMate, rollsOf,
+  fromFen, newGame, legalMoves, play, endTurn, sqIdx, sqName, toUci, toSan, toFen, inCheck, isAttacked, kingSq, gameResult, engineView, isPlain, lurks, hasMoves, hideSecrets, other, relRank, canStillMate, rollsOf, isEmpty,
 } from '../js/rules.js';
 import { Clock, TIMES, clockText, turnBudget } from '../js/clock.js';
 import { powerActions, powerStatus } from '../js/power-rules.js';
@@ -35,6 +35,12 @@ const use = (st, id, path) => {
 };
 const ucis = (st) => legalMoves(st).map(toUci);
 const mv = (st, uci) => { const m = legalMoves(st).find((x) => toUci(x) === uci); if (!m) throw new Error(`${uci} não é legal`); return play(st, m); };
+/** Joga vários lances seguidos. */
+const run = (st, ...list) => list.reduce(mv, st);
+const on = (st, sq) => st.board[sqIdx(sq)];
+const san = (st, uci) => toSan(st, legalMoves(st).find((m) => toUci(m) === uci));
+/** Posição com um portal já aberto entre as casas a e b. */
+const gate = (fen, a, b) => ({ ...at(fen), portals: [{ color: 'w', squares: [a, b].map(sqIdx), pair: 1, until: 9 }] });
 const perft = (st, d) => { const ms = legalMoves(st); return d === 1 ? ms.length : ms.reduce((n, m) => n + perft(play(st, m), d - 1), 0); };
 
 // ---------- xadrez oficial ----------
@@ -45,6 +51,11 @@ for (const [name, fen, counts] of [
   ['promoções', 'r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1', [6, 264, 9467]],
 ]) await test(`contagem oficial de lances: ${name}`, () => counts.forEach((n, i) => eq(perft(fromFen(fen), i + 1), n, `nível ${i + 1}:`)));
 
+await test('material: com um portal ou uma Metamorfose, dois bispos da mesma cor de casa ainda podem dar mate', () => {
+  const fen = '4kb2/8/8/8/8/8/8/2B1K3 w - - 0 1', bare = fromFen(fen); eq([gameResult(bare), canStillMate(bare, 'w')], ['material', false]);
+  for (const st of [{ ...bare, portals: gate(fen, 'a5', 'a6').portals }, fromFen(fen, { w: ['metamorfose'], b: [] }), fromFen(fen, { w: [], b: ['portal'] })]) eq([gameResult(st), canStillMate(st, 'w')], [null, true]);
+  const lone = gate('4k3/8/8/8/8/8/8/2B1K3 w - - 0 1', 'a5', 'a6'); eq([gameResult(lone), canStillMate(lone, 'w')], ['material', false], 'um bispo só nunca basta:');
+});
 await test('mate, afogamento e material insuficiente', () => {
   eq(gameResult(fromFen('rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3')), 'checkmate');
   eq(gameResult(fromFen('7k/5Q2/6K1/8/8/8/8/8 b - - 0 1')), 'stalemate');
@@ -119,10 +130,27 @@ await test('em xeque: só poderes livres; poder pode dar xeque, mas não expõe 
 // ---------- cada poder ----------
 await test('Passo Lateral e Recuo: sem recuperar o avanço duplo', () => {
   const s = at('4k3/8/8/8/8/P7/1P6/4K3 w - - 0 1');
-  eq(paths(s, 'passo'), ['a3-b3', 'b2-a2', 'b2-c2']); eq(paths(s, 'recuo'), ['a3-a2']);
-  const t = mv(use(s, 'recuo', 'a3-a2'), 'e8e7');
-  eq([ucis(t).includes('a2a4'), ucis(t).includes('b2b4')], [false, true]);
+  eq(paths(s, 'passo'), ['a3-b3', 'b2-a2', 'b2-c2']); eq(paths(s, 'recuo'), ['a3-a2'], 'nunca para a 1ª fileira:');
+  const t = use(s, 'recuo', 'a3-a2'); eq([ucis(t).includes('a2a4'), ucis(t).includes('b2b4')], [false, true]);
   eq(paths(at('4k3/p7/1p6/8/8/8/8/4K3 b - - 0 1'), 'recuo'), ['b6-b7'], 'pretas recuam para cima:');
+  const v = engineView(t); eq([isPlain(t), v.exact, v.moves.length, legalMoves(t).length], [false, false, 8, 8], 'o Stockfish não pode contar com o avanço duplo de a2:');
+});
+await test('Recuo: não gasta o turno', () => {
+  const t = use(at('4k3/8/8/8/4P3/8/8/4K3 w - - 30 40'), 'recuo', 'e4-e3');
+  eq([t.turn, t.powerThisTurn, t.half, powerStatus(t, 'w', 'passo').ok], ['w', true, 0, false], 'ainda joga, mas sem outro poder; um peão andou, e a conta dos 50 lances recomeça:');
+  const u = mv(t, 'e1d2'); eq([u.turn, on(u, 'e3').type, on(u, 'd2').type], ['b', 'p', 'k']);
+  eq(on(mv(t, 'e3e4'), 'e4').type, 'p', 'o mesmo peão pode ir para a frente de novo:');
+});
+await test('Recuo: abre um xeque, tapa um xeque, e o próprio rei nunca termina o turno exposto', () => {
+  // o peão sai da frente da torre: o rei preto fica em xeque e ainda é a vez das brancas
+  const t = use(at('8/8/8/8/R3P2k/8/8/4K3 w - - 0 1'), 'recuo', 'e4-e3');
+  eq([inCheck(t, 'b'), engineView(t).fen, ucis(t).some((u) => u.endsWith('h4'))], [true, null, false], 'ninguém captura o rei:');
+  const u = mv(t, 'e1f2'); eq([inCheck(u), ucis(u).length > 0, ucis(u).every((x) => x.startsWith('h4'))], [true, true, true], 'as pretas respondem ao xeque:');
+  // em xeque, o peão volta para a frente da torre, e o lance seguinte é livre
+  const c = at('4k3/8/8/2P5/r5K1/8/8/8 w - - 0 1'), shut = use(c, 'recuo', 'c5-c4');
+  eq([inCheck(c), powerStatus(c, 'w', 'passo').ok, inCheck(shut), ucis(shut).includes('g4g5'), ucis(shut).includes('c4c5')], [true, false, false, true, false]);
+  // cravado na diagonal, só pode voltar porque o lance seguinte tira o rei do xeque
+  const p = use(at('4k3/8/8/7b/8/5P2/8/3K4 w - - 0 1'), 'recuo', 'f3-f2'); eq([inCheck(p), ucis(p).every((x) => x.startsWith('d1') || x === 'f2f3')], [true, true]);
 });
 await test('Roque Tardio', () => {
   eq(paths(at('4k3/8/8/8/8/8/8/R3K2R w - - 0 1'), 'roque'), ['c1', 'g1']);
@@ -209,10 +237,6 @@ await test('Congelar: não se move, continua atacando, não causa falta de lance
 });
 
 // ---------- poderes da parte 2 ----------
-/** Joga vários lances seguidos. */
-const run = (st, ...list) => list.reduce(mv, st);
-const on = (st, sq) => st.board[sqIdx(sq)];
-
 await test('Trote: 1 casa reto, sem capturar', () => {
   eq(paths(at('4k3/8/8/8/1p6/1N6/8/4K3 w - - 0 1'), 'trote'), ['b3-a3', 'b3-b2', 'b3-c3']);
   eq(paths(at('4k3/8/4N3/8/8/8/8/4K3 w - - 0 1'), 'trote'), ['e6-d6', 'e6-e5', 'e6-e7', 'e6-f6'], 'em d6 e f6 dá xeque:');
@@ -262,12 +286,13 @@ await test('Marca do Caçador: sem Escudo nem Trincheira por 3 turnos', () => {
   const none = { ...at('4k3/p7/8/8/8/8/P7/4K3 w - - 0 1'), powers: { w: [{ id: 'marca', used: false }], b: [{ id: 'passo', used: false }] } };
   eq(powerStatus(none, 'w', 'marca').ok, false, 'sem utilidade, fica apagada:');
 });
-await test('Vingança: quem captura a peça marcada fica congelado no turno seguinte', () => {
+await test('Vingança: quem captura a peça marcada fica congelado por 3 turnos', () => {
   const s = use(at('3r3k/8/8/8/3N4/8/8/K7 w - - 0 1'), 'vinganca', 'd4');
   eq([s.turn, s.vengeances.length], ['w', 1]);
   let t = run(s, 'a1b1', 'd8d4'); eq([t.vengeances, t.events[0].power, t.events[0].id === on(t, 'd4').id], [[], 'vinganca', true]);
-  t = mv(t, 'b1c1'); eq(ucis(t).some((u) => u.startsWith('d4')), false, 'congelada:');
-  t = run(t, 'h8g8', 'c1b1'); eq(ucis(t).includes('d4d1'), true, 'solta:');
+  eq(paths(t, 'congelar'), [], 'congelar de novo só encurtaria o gelo:');
+  for (const [a, b] of [['b1c1', 'h8g8'], ['c1b1', 'g8h8'], ['b1c1', 'h8g8']]) { t = mv(t, a); eq(ucis(t).some((u) => u.startsWith('d4')), false, 'congelada:'); t = mv(t, b); }
+  t = mv(t, 'c1b1'); eq(ucis(t).includes('d4d1'), true, 'solta:');
   const late = run(s, 'a1b1', 'h8g8', 'b1a1', 'g8h8'); eq(late.vengeances, [], 'prazo de 2 turnos:');
   const byPawn = run(use(at('7k/8/4p3/3N4/8/8/8/K7 w - - 0 1'), 'vinganca', 'd5'), 'a1b1', 'e6d5', 'b1a1'); eq(ucis(byPawn).includes('d5d4'), false, 'peão:');
 });
@@ -283,21 +308,57 @@ await test('Vingança: o gelo derrete se deixaria alguém sem lances', () => {
   t = run(t, 'b2b3', 'a1a5', 'b3b4'); yes(on(t, 'a5').frozen, 'a torre deveria estar congelada');
   eq([gameResult(t), ucis(t).includes('a5a1')], [null, true]);
 });
-await test('Portal: só para o dono, só parado nele, 4 turnos', () => {
+await test('Portal: quem para num deles sai no outro, de qualquer lado, e o par se fecha', () => {
   const s = at('4k3/7p/8/8/8/8/P6R/4K3 w - - 0 1');
   eq(paths(s, 'portal').length, 59 * 58, 'qualquer par de casas vazias:');
-  let t = run(use(s, 'portal', 'h3-c8'), 'e8f7'); eq(ucis(t).includes('h2c8'), false, 'fora do portal:');
-  t = run(t, 'h2h3', 'f7e7'); eq(ucis(t).includes('h3c8'), true);
-  const jump = mv(t, 'h3c8'); eq([on(jump, 'c8').type, on(jump, 'h3')], ['r', null]); eq(toSan(t, legalMoves(t).find((m) => m.portal)), 'Rh3→c8');
-  t = run(t, 'e1e2', 'e7e6', 'e2e1', 'e6e7'); eq([t.portals, ucis(t).includes('h3c8')], [[], false], 'acabou:');
+  let t = run(use(s, 'portal', 'h3-c8'), 'h7h6'); eq(san(t, 'h2h3'), 'Rh3→c8+', 'pode dar xeque:');
+  const id = on(t, 'h2').id, jump = mv(t, 'h2h3'); eq([on(jump, 'c8').id, on(jump, 'h3'), jump.portals], [id, null, []]);
+  eq(jump.events, [{ power: 'portal', color: 'w', id, type: 'r', from: sqIdx('h3'), to: sqIdx('c8'), stays: false }]);
+  const foe = mv(use(s, 'portal', 'h6-b5'), 'h7h6'); eq([on(foe, 'b5').color, on(foe, 'h6'), foe.portals], ['b', null, []], 'o adversário também:');
+  eq([on(mv(use(s, 'portal', 'c3-d7'), 'e8d7'), 'c3').type, on(mv(use(s, 'portal', 'h5-b4'), 'h7h5'), 'b4').type], ['k', 'p'], 'até o rei, e pelas duas pontas:');
+  t = run(use(s, 'portal', 'h4-c8'), 'e8e7', 'h2h5'); eq([on(t, 'h5').type, t.portals.length], ['r', 1], 'passar por cima não conta:');
+  t = run(use(s, 'portal', 'h3-c8'), 'e8e7', 'e1e2', 'e7e8', 'e2e1', 'e8e7', 'e1e2'); eq(t.portals.length, 1); eq(mv(t, 'e7e8').portals, [], 'dura 4 turnos do adversário:');
 });
-await test('Portal: pode dar xeque, não serve ao rei, e peão não vai à ponta', () => {
-  let t = run(use(at('k7/p7/8/8/8/8/R7/4K3 w - - 0 1'), 'portal', 'b2-h8'), 'a7a6', 'a2b2', 'a6a5');
-  eq(toSan(t, legalMoves(t).find((m) => m.portal)), 'Rb2→h8+', 'lance normal, pode dar xeque:');
-  t = run(use(at('7k/8/8/8/8/8/P7/4K3 w - - 0 1'), 'portal', 'a3-c8'), 'h8h7', 'a2a3', 'h7h8'); eq(ucis(t).includes('a3c8'), false, 'peão:');
-  t = run(use(at('7k/8/8/8/8/8/P7/4K3 w - - 0 1'), 'portal', 'a3-c6'), 'h8h7', 'a2a3', 'h7h8'); eq(ucis(t).includes('a3c6'), true, 'peão no meio do tabuleiro:');
-  t = run(use(at('7k/8/8/8/8/8/P7/4K3 w - - 0 1'), 'portal', 'e2-c6'), 'h8h7', 'e1e2', 'h7h8'); eq(ucis(t).includes('e2c6'), false, 'rei:');
-  t = run(use(at('7k/8/8/8/8/8/P7/4K3 w - - 0 1'), 'portal', 'a3-a4'), 'h8h7', 'a2a3', 'h7h8'); eq(ucis(t).filter((u) => u === 'a3a4').length, 1, 'sem lance repetido:');
+await test('Portal: dá mate, salva do mate, e o rei não sai numa casa atacada', () => {
+  eq(san(gate('6k1/5ppp/8/8/8/8/R7/4K3 w - - 0 1', 'b2', 'b8'), 'a2b2'), 'Rb2→b8#');
+  const fen = '7k/6pp/8/8/8/8/8/4R1K1 w - - 0 1', saved = mv(gate(fen, 'g8', 'a4'), 'e1e8');
+  eq([gameResult(mv(at(fen), 'e1e8')), gameResult(saved), ucis(saved), on(mv(saved, 'h8g8'), 'a4').type], ['checkmate', null, ['h8g8'], 'k'], 'a entrada pode estar atacada, a saída não:');
+  eq(gameResult(mv(gate(fen, 'g8', 'e4'), 'e1e8')), 'checkmate', 'a saída está atacada:');
+  // a peça que tapava o xeque entra no portal e expõe o próprio rei
+  yes(!ucis(gate('4r2k/8/8/8/8/8/4R3/4K3 w - - 0 1', 'e5', 'a5')).includes('e2e5'), 'a torre cravada saiu da frente do rei');
+});
+await test('Portal: peão não sai na 1ª nem na última fileira, e quem é promovido viaja depois', () => {
+  const pawn = (to, fen = '7k/8/8/8/8/8/P7/4K3 w - - 0 1') => mv(gate(fen, 'a3', to), 'a2a3');
+  for (const to of ['c8', 'c1']) { const t = pawn(to); eq([on(t, 'a3').type, on(t, to), t.portals, t.events[0].stays], ['p', null, [], true], to); }
+  const far = pawn('c7'); eq([on(far, 'c7').type, on(far, 'c7').hasMoved], ['p', true]); eq(san(gate('7k/8/8/8/8/8/P7/4K3 w - - 0 1', 'a3', 'c8'), 'a2a3'), 'a3');
+  const s = gate('4k3/P7/8/8/8/8/8/4K3 w - - 0 1', 'a8', 'd4'); eq([san(s, 'a7a8n'), on(mv(s, 'a7a8q'), 'd4').type, on(mv(s, 'a7a8q'), 'a8')], ['a8=N→d4', 'q', null]);
+  const home = mv(gate('7k/8/8/8/8/8/P7/4K3 w - - 0 1', 'a3', 'c2'), 'a2a3'); eq(ucis(mv(home, 'h8h7')).includes('c2c4'), false, 'de volta à 2ª fileira, sem avanço duplo:');
+});
+await test('Portal: com avanço duplo, en passant e roque', () => {
+  const fen = '4k3/8/8/8/3p4/8/4P3/4K3 w - - 0 1';
+  let t = mv(gate(fen, 'e3', 'b5'), 'e2e4'); eq([t.portals.length, t.ep], [1, sqIdx('e3')], 'o avanço duplo passa por cima:');
+  t = mv(t, 'd4e3'); eq([on(t, 'b5').color, on(t, 'e3'), on(t, 'e4'), t.captured.w], ['b', null, null, ['p']], 'quem captura en passant entra no portal:');
+  t = mv(gate(fen, 'e4', 'b5'), 'e2e4'); eq([on(t, 'b5').type, t.ep, ucis(t).includes('d4e3')], ['p', null, false], 'quem já foi embora não é capturado:');
+  // o Recuo pode pôr um peão bem na casa do en passant
+  const s = mv(gate('4k3/3p4/8/4P3/8/4P3/8/4K3 b - - 0 1', 'e2', 'd6'), 'd7d5'); yes(ucis(s).includes('e5d6'), 'en passant antes do Recuo');
+  t = use(s, 'recuo', 'e3-e2'); eq([on(t, 'd6').color, t.ep, ucis(t).includes('e5d6')], ['w', null, false]);
+  const castle = (a, b, extra = '4k3') => gate(`${extra}/8/8/8/8/8/8/4K2R w K - 0 1`, a, b);
+  eq([on(mv(castle('g1', 'c4'), 'e1g1'), 'c4').type, san(castle('g1', 'c4'), 'e1g1')], ['k', 'O-O→c4']);
+  t = mv(castle('f1', 'b5'), 'e1g1'); eq([on(t, 'g1').type, on(t, 'b5').type, on(t, 'f1')], ['k', 'r', null], 'a torre também:');
+  t = mv(castle('f1', 'g1'), 'e1g1'); eq([on(t, 'g1').type, on(t, 'f1').type, t.portals, t.events[0].stays], ['k', 'r', [], true], 'as duas pontas de uma vez:');
+  yes(!ucis(castle('g1', 'c4', '2r1k3')).includes('e1g1'), 'o rei sairia em xeque');
+});
+await test('Portal: peças que chegam por um poder também viajam, e nada nasce em cima dele', () => {
+  const s = gate('4k3/8/8/4p3/8/P6P/8/4K1N1 w - - 0 1', 'e6', 'b4'); s.captured.w = ['p'];
+  eq(on(use(s, 'empurrao', 'e5-e6'), 'b4').color, 'b', 'peão inimigo empurrado:');
+  yes(!paths(s, 'muralha').some((p) => ['e6', 'b4'].includes(p)), 'muralha em cima do portal');
+  eq(on(use(gate('4k3/8/8/8/8/8/8/4K1N1 w - - 0 1', 'g2', 'c5'), 'trote', 'g1-g2'), 'c5').type, 'n');
+  const b = gate('4k3/8/8/8/8/8/P7/4K3 w - - 0 1', 'b2', 'e5'); b.captured.w = ['p']; eq([on(use(b, 'renascimento', 'b2'), 'e5').type, on(use(b, 'divisao', 'a2-b2'), 'e5').type], ['p', 'p'], 'peão novo:');
+  const m = use(gate('4k3/8/8/8/8/8/PP6/4K3 w - - 0 1', 'a3', 'b3'), 'marcha', 'a2-b2'); eq([!!on(m, 'a3'), !!on(m, 'b3'), m.portals], [true, true, []], 'Marcha Dupla nas duas pontas:');
+  // Recuo: o peão volta, atravessa e ainda joga; o que houve antes do lance continua contado no turno
+  const r = use(gate('4k3/8/8/8/2P5/8/8/4K3 w - - 0 1', 'c3', 'a7'), 'recuo', 'c4-c3'); eq([r.turn, on(r, 'a7').type, ucis(r).includes('a7a8q')], ['w', 'p', true]);
+  eq(mv(r, 'a7a8q').events.map((e) => [e.power, sqName(e.to)]), [['portal', 'a7']]);
+  eq(paths(gate('4k3/8/8/8/8/8/4P3/7K w - - 0 1', 'e1', 'e5'), 'recuo'), [], 'nem por um portal o peão volta à 1ª fileira:');
 });
 await test('Bate e Volta: captura e volta', () => {
   const s = at('7k/8/8/3q4/8/2N5/8/K7 w - - 0 1'); eq(paths(s, 'bateevolta'), ['c3-d5'], 'até a dama:');
@@ -394,6 +455,8 @@ await test('o que o Stockfish não entende sozinho fica separado para ser testad
   const b = use(at('7k/p7/1P6/8/8/8/8/K7 w - - 0 1'), 'bomba', 'a7'); eq([odd(b), engineView(b).fen.includes('p')], [['a7a5', 'a7a6', 'a7b6'], false], 'peão com bomba já conta como perdido:');
   yes(engineView(use(at('7k/8/8/8/8/p7/8/K7 w - - 0 1'), 'bomba', 'a3')).fen.includes('p'), 'este ainda chega à promoção a tempo');
   let t = run(use(at('7k/p7/8/8/8/8/P7/K7 w - - 0 1'), 'bomba', 'a7'), 'h8g8', 'a1b1', 'g8h8', 'b1a1'); t = use(t, 'trincheira', 'a7'); yes(engineView(t).fen.includes('p'), 'na última hora, a Trincheira salva');
+  const p = gate('4k3/8/8/8/8/8/R7/4K3 w - - 0 1', 'a5', 'h7'); eq([odd(p), isPlain(p), lurks(p)], [['a2a5'], false, false], 'entrar num portal:');
+  eq([lurks({ ...p, turn: 'b' }), lurks({ ...gate('4k3/8/8/8/8/8/R7/4K3 b - - 0 1', 'b5', 'h7') })], [true, false], 'só há perigo se alguém alcança o portal:');
   eq(isPlain(newGame()), true);
 });
 
@@ -667,9 +730,35 @@ await test('bot: não corre atrás do peão que escapa da bomba', async () => {
 });
 /** Posição com um ajuste nos efeitos: change(estado, peça na casa). */
 const tweak = (fen, change) => { const s = duel(fen, {}); change(s, (sq) => s.board[sqIdx(sq)]); return s; };
+/** Abre na posição um portal entre as casas a e b. */
+const open = (st, a, b) => { st.portals = [{ color: 'w', squares: [sqIdx(a), sqIdx(b)], pair: 1, until: st.turnNo + 5 }]; };
+await test('bot: dá mate entrando num portal, seja de quem for', async () => {
+  eq((await decide(tweak('6k1/5ppp/8/8/8/8/7R/4K3 w - - 0 30', (st) => open(st, 'h5', 'a8')))).uci, 'h2h5');
+  eq((await decide(tweak('4k3/7r/8/8/8/8/5PPP/6K1 b - - 0 30', (st) => open(st, 'b7', 'b1')))).uci, 'h7b7', 'com o portal das brancas:');
+});
+await test('bot: não entra num portal que o leva para a morte', async () => {
+  const fen = '6k1/5ppp/8/8/8/8/R7/4K3 w - - 0 30'; eq((await decide(duel(fen, {}))).uci, 'a2a8', 'sem portal, é mate:');
+  const { uci } = await decide(tweak(fen, (st) => open(st, 'a8', 'f8'))); yes(uci !== 'a2a8', 'a torre sairia em f8, ao lado do rei');
+});
+await test('bot: com portais abertos, responde dentro do prazo', async () => {
+  const s = tweak('r1b2rk1/1pq2pp1/7p/4p3/2P1n3/BN1P3P/2PQ1PP1/R3K2R w KQ - 0 21', (st) => open(st, 'c5', 'f5')); s.portals.push({ color: 'b', squares: ['d6', 'g4'].map(sqIdx), pair: 2, until: s.turnNo + 5 });
+  for (const time of [1, 150]) {
+    const t0 = performance.now(), { uci } = await brain.think(s, { mind: { ...LEVELS[5].mind, time }, base: Promise.resolve('d3e4') }), ms = performance.now() - t0;
+    yes(ucis(s).includes(uci), uci); yes(ms < time + 300, `prazo de ${time} ms, levou ${Math.round(ms)}`);
+  }
+});
+await test('bot: se o tempo acabar no meio da conta, não cai num portal às cegas', async () => {
+  class Rushed extends Brain { async survey() { this.deadline = 1; return []; } } // depois da olhada rápida, acabou o tempo
+  const rushed = new Rushed(pool), hurry = async (s, uci) => (await rushed.think(s, { mind: MIND, base: Promise.resolve(uci) })).uci;
+  const fen = '6k1/5ppp/8/8/8/8/R7/4K3 w - - 0 30'; eq(await hurry(duel(fen, {}), 'a2a3'), 'a2a3', 'sem portal, vale o lance do Stockfish do nível:');
+  yes((await hurry(tweak(fen, (st) => open(st, 'a8', 'f8')), 'a2a8')) !== 'a2a8', 'entregou a torre'); yes(await hurry(duel(fen, {}), null), 'sem resposta do Stockfish, precisa jogar mesmo assim');
+});
+await test('bot: usa o Recuo para abrir a linha do bispo e capturar a dama no mesmo turno', async () => {
+  const d = await decide(duel('6k1/6qp/8/8/3P4/8/1B3PPP/6K1 w - - 0 30', { w: ['recuo'] })); eq([d.power, d.uci], ['recuo d4-d3', 'b2g7']);
+});
 await test('bot: enxerga o pulo pelo seu portal', async () => {
-  const fen = '6rk/6pp/p7/8/8/N7/5PPP/6K1 b - - 0 30'; // saindo do portal em f7, o cavalo de a3 dá mate
-  const s = tweak(fen, (st) => { st.portals = [{ color: 'w', squares: [sqIdx('a3'), sqIdx('f7')], until: st.turnNo + 5 }]; });
+  const fen = '6rk/6pp/p7/8/8/N7/5PPP/6K1 b - - 0 30'; // entrando em c4 e saindo em f7, o cavalo dá mate
+  const s = tweak(fen, (st) => open(st, 'c4', 'f7'));
   const mated = (uci) => { const n = mv(s, uci); return legalMoves(n).some((m) => gameResult(play(n, m)) === 'checkmate'); };
   yes(mated('a6a5'), 'a ameaça deveria existir'); const { uci } = await decide(s, {}, 'a6a5'); yes(!mated(uci), `jogou ${uci} e leva mate`);
 });
@@ -732,8 +821,9 @@ await test('bot no Draft: não deixa o poder expirar à toa, mas não joga uma p
     yes((await decide(at(quiet, id, 11)))?.power?.startsWith(id), `${id}: deixou expirar`);
     yes((await decide(at(quiet, id, 11), { notice: 0 }))?.power?.startsWith(id), `${id}: esqueceu no último turno`);
   }
-  // a dama preta está atacada: gastar o turno com um Recuo a perderia
-  eq((await decide(at('6k1/5ppp/8/3q4/8/2N5/5PPP/6K1 b - - 0 30', 'recuo', 11))).power, null, 'perderia a dama:');
+  yes((await decide(at('6k1/5p1p/6p1/8/8/6P1/5P1P/6K1 b - - 0 30', 'recuo', 11)))?.power?.startsWith('recuo'), 'Recuo: deixou expirar');
+  // a dama preta está atacada: gastar o turno com um Passo Lateral a perderia
+  eq((await decide(at('6k1/5p1p/8/3q4/8/2N5/5PPP/6K1 b - - 0 30', 'passo', 11))).power, null, 'perderia a dama:');
   eq((await decide({ ...at(quiet, 'escudo', 11), draft: false })).power, null, 'no Clássico nada muda:');
 });
 await test('preço dos poderes: cai com o tempo e quando a partida está decidida', () => {
@@ -813,11 +903,11 @@ await test('dois jogadores: um recado que a regra não permite é recusado', () 
   const offer = deal(due()); no(offer, { uci: 'b1c3' }, 'sem escolher a carta:'); no(offer, { pick: ALL.find((id) => !offer.offer.ids.includes(id)), uci: 'b1c3' }, 'carta que não veio:');
   yes(replay(offer, { pick: offer.offer.ids[1], uci: 'b1c3' }), 'com a carta certa vale');
 });
-await test('dois jogadores: os dois podem ter portais, mas nunca na mesma casa', () => {
-  const s = run(use(at('4k3/7p/8/8/8/8/P7/4K3 w - - 0 1'), 'portal', 'h3-c5')), mine = paths(s, 'portal');
+await test('dois jogadores: os dois podem ter portais, nunca na mesma casa, e um pode entrar no do outro', () => {
+  const s = use(at('4k3/7p/8/8/8/8/P7/4K3 w - - 0 1'), 'portal', 'h3-c5'), mine = paths(s, 'portal');
   eq([mine.length, mine.some((p) => /h3|c5/.test(p))], [58 * 57, false]);
-  const both = use(s, 'portal', 'a6-b4'); eq(both.portals.map((p) => p.color), ['w', 'b']);
-  const t = run(both, 'a2a3', 'h7h6'); eq(ucis(t).includes('a3b4'), false);
+  const both = use(s, 'portal', 'a3-b4'); eq(both.portals.map((p) => [p.color, p.pair]), [['w', 1], ['b', 2]], 'cada par tem o seu número:');
+  const t = mv(both, 'a2a3'); eq([on(t, 'b4').color, t.portals.map((p) => p.pair)], ['w', [1]], 'só se fecha o que foi usado:');
 });
 await test('dois jogadores: os textos dos poderes servem para qualquer adversário', () => {
   for (const p of POWERS) for (const k of ['desc', 'foe', 'none']) yes(!/\bbot\b/i.test(p[k] ?? ''), `${p.id}: ${p[k]}`);
@@ -876,15 +966,33 @@ touchTest('no modo marcar o dedo pinta e faz setas, sem mover peças', ({ el, mo
   yes(home(), 'a peça saiu do lugar'); eq(moves, []);
 });
 
+touchTest('com o tabuleiro de perfil, no meio da virada, não há casa para tocar nem marcar', ({ el, board }) => {
+  el.style.height = '0'; // a altura dele nesse instante
+  eq(board.squareAt(60, 0), null); board.setDrawing(true);
+  const mouse = (type, clientX) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, pointerId: 1, button: 0, clientX, clientY: 0 }));
+  mouse('pointerdown', 60); mouse('pointerup', 260); eq(el.querySelectorAll('#arrows g').length, 0, 'seta para lugar nenhum:');
+});
 touchTest('efeitos: contadores lado a lado, e o portal por baixo da peça', ({ el, board }) => {
   const fx = [{ kind: 'trench', left: 2 }, { kind: 'bomb', left: 1, yours: true }, { kind: 'veteran' }];
-  const things = [{ kind: 'portal', square: 'e2', left: 4, foe: true }, { kind: 'wall', square: 'c4', left: 1 }];
+  const things = [{ kind: 'portal', square: 'e2', left: 4, pair: 2 }, { kind: 'wall', square: 'c4', left: 1 }];
   const draw = (extra) => board.setPosition([{ id: 1, square: 'e2', type: 'p', color: 'w', fx }], extra);
   draw({ things }); draw({ things }); // desenhar de novo não pode duplicar nada
   eq(['.piece .fx', '.piece .fx-badge', '.portal', '.wall'].map((s) => el.querySelectorAll(s).length), [3, 2, 1, 1]);
-  yes(el.querySelector('.portal.is-foe'), 'portal do adversário tem outra cor');
+  yes(el.querySelector('.portal[data-pair="2"]'), 'cada par tem a sua cor');
   yes(el.querySelector('.portal').compareDocumentPosition(el.querySelector('.piece')) & Node.DOCUMENT_POSITION_FOLLOWING, 'o portal cobriu a peça');
   board.setOrientation('b'); eq(el.querySelector('.portal').style.transform, el.querySelector('.piece').style.transform, 'virar o tabuleiro:');
+});
+
+touchTest('portal: a peça viaja uma vez só, e quem revê ou vira o tabuleiro no meio não a perde de vista', ({ el, board }) => {
+  const draw = (square, extra) => board.setPosition([{ id: 1, square, type: 'n', color: 'w' }], extra), trips = [{ id: 1, from: 'e4', to: 'b6' }];
+  const before = () => draw('d2', { things: ['e4', 'b6'].map((square) => ({ kind: 'portal', square, pair: 1, left: 4 })) });
+  const trip = () => el.querySelector('.piece').getAnimations().filter((a) => !(a instanceof CSSTransition)).length, place = () => el.querySelector('.piece').style.transform;
+  let heard = 0; board.ctl.onTrip = () => heard++;
+  before(); eq(el.querySelectorAll('.portal').length, 2); draw('b6', { trips }); eq([heard, trip(), place()], [1, 1, 'translate(100%, 200%)']);
+  draw('b6', { trips }); eq([heard, trip()], [1, 1], 'redesenhar não repete nem interrompe:');
+  board.setOrientation('b'); eq([trip(), place()], [0, 'translate(600%, 500%)'], 'virou no meio da viagem:'); board.setOrientation('w');
+  before(); draw('b6', { trips }); before(); eq([heard, trip(), place()], [2, 0, 'translate(300%, 600%)'], 'voltou um lance no meio da viagem:');
+  draw('g7', { trips }); eq([heard, trip()], [2, 0], 'a peça já saiu de lá no mesmo turno:');
 });
 
 touchTest('efeitos: o nome aparece na peça, e nas pontas não sai do tabuleiro', ({ el, board }) => {
@@ -893,6 +1001,17 @@ touchTest('efeitos: o nome aparece na peça, e nas pontas não sai do tabuleiro'
   eq(look(), [['float float--good', 'Escudo'], ['float float--bad float--left', 'Bomba'], ['float float--bad float--right', 'Marca']]);
   board.setOrientation('b'); board.float('a7', 'Bomba', 'bad'); eq(look().at(-1)[0], 'float float--bad float--right', 'com o tabuleiro virado:');
   board.pulse(['e2'], 'good'); board.pulse(['e2']); eq([...el.querySelectorAll('.pulse')].map((p) => p.className.trim()), ['pulse pulse--good', 'pulse']);
+});
+
+await test('fila do Stockfish: milhares de análises vencidas de uma vez não a derrubam', async () => {
+  const crew = new EnginePool(2), hung = new Promise((r) => setTimeout(r, 12000, 'travou')), soon = performance.now() + 300;
+  const start = toFen(newGame()), busy = [1, 2].map(() => crew.analyse(start, 'movetime 500', [])); // ocupam os dois até passar do prazo
+  const rest = Array.from({ length: 20000 }, () => crew.analyse(start, 'depth 1', [], soon));
+  try {
+    const all = await Promise.race([Promise.all(rest), hung]); yes(all !== 'travou', 'houve análise sem resposta'); yes(all.every((r) => r === null), 'vencida, deveria voltar vazia');
+    yes((await busy[0])?.move && (await busy[1])?.move, 'quem já estava pensando termina');
+    yes((await Promise.race([crew.analyse(start, 'depth 1', []), hung]))?.move, 'a fila parou de atender'); eq(crew.idle.length, 2, 'ajudantes livres no fim:');
+  } finally { crew.close(); }
 });
 
 // ---------- partidas aleatórias com o Stockfish de verdade ----------
@@ -941,6 +1060,7 @@ await test('partidas aleatórias, poderes dos dois lados, nos três modos: estad
       eq(s.board.filter((p) => p?.type === 'k').length, 2, 'reis:');
       eq(s.board.some((p, i) => p?.type === 'p' && (i < 8 || i > 55) && relRank(i, p.color) !== 1), false, 'peão na última fileira:');
       const ids = s.board.filter(Boolean).map((p) => p.id); eq(new Set(ids).size, ids.length, 'ids:');
+      yes(s.portals.every((o) => o.squares.every((i) => isEmpty(s, i))), 'há algo em cima de um portal aberto');
     }
   }
   crew.close();

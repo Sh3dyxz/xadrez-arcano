@@ -32,6 +32,9 @@ const WALL_SVG = '<svg viewBox="0 0 40 40"><rect x="2" y="2" width="36" height="
   + [[3, 3, 16], [21, 3, 16], [3, 12, 8], [13, 12, 14], [29, 12, 8], [3, 21, 16], [21, 21, 16], [3, 30, 8], [13, 30, 14], [29, 30, 8]]
     .map(([x, y, w], i) => `<rect x="${x}" y="${y}" width="${w}" height="7" rx="1" fill="${['#8d8794', '#7b7583', '#99939f'][i % 3]}"/>`).join('') + '</svg>';
 const vanish = (el) => { el.classList.add('fading'); setTimeout(() => el.remove(), 220); };
+/** Quanto dura, em ms, a viagem de uma peça por um portal. */
+const TRIP = 820;
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export class Board {
   /**
@@ -44,6 +47,7 @@ export class Board {
    *   ctl.onInspect(square): void  clicou numa peça sua ou quis ir a uma casa que não pode
    *   ctl.onTarget(square): void   clique durante a escolha de alvo de um poder
    *   ctl.onBlocked(square): void  clique quando não é permitido jogar
+   *   ctl.onTrip(): void           uma peça começou a atravessar um portal
    */
   constructor(el, ctl) {
     this.el = el;
@@ -54,8 +58,9 @@ export class Board {
     this.showHints = true;
     this.pieceEls = new Map(); // square -> element
     this.thingEls = new Map(); // muralhas e portais: "wall e4" -> element
+    this.trips = new Map();    // peças atravessando um portal: element -> animação
     this.targeting = null;
-    this.state = { position: [], lastMove: null, check: null };
+    this.state = { lastMove: [], check: null };
     this.selected = null;
     this.targets = [];
     this.drag = null;
@@ -77,7 +82,7 @@ export class Board {
     return this.orientation === 'w' ? [f, 8 - r] : [7 - f, r - 1];
   }
   #squareFromColRow(c, r) {
-    if (c < 0 || c > 7 || r < 0 || r > 7) return null;
+    if (!(c >= 0 && c <= 7 && r >= 0 && r <= 7)) return null; // fora, ou nem é número: de perfil, no meio da virada, ele tem altura zero
     return this.orientation === 'w' ? FILES[c] + (8 - r) : FILES[7 - c] + (r + 1);
   }
   squareAt(x, y) {
@@ -119,7 +124,8 @@ export class Board {
       el.offsetWidth; // força o reflow para não animar a virada
       el.style.transition = '';
     }
-    for (const el of this.piecesEl.querySelectorAll('.pulse, .float')) this.#stick(el, el.dataset.sq);
+    for (const trip of this.trips.values()) trip.cancel(); // as casas do caminho mudaram de lugar
+    for (const el of this.piecesEl.querySelectorAll('[data-sq]')) this.#stick(el, el.dataset.sq);
     this.#paintMarks();
     this.#drawArrows();
   }
@@ -129,8 +135,7 @@ export class Board {
    * enquanto ele está de perfil e ninguém vê.
    */
   async turn(halfway) {
-    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const spin = (from, to, easing) => calm ? null : Promise.race([
+    const spin = (from, to, easing) => calm() ? null : Promise.race([
       this.el.parentElement.animate([from, to].map((deg) => ({ transform: `perspective(1600px) rotateX(${deg}deg)` })), { duration: 190, easing }).finished.catch(() => {}),
       new Promise((r) => setTimeout(r, 260)), // com a página escondida a animação não anda
     ]);
@@ -142,21 +147,26 @@ export class Board {
   // ---------- peças ----------
   /**
    * position: [{ id, square, type, color, fx: [{ kind, left, yours }] }]
-   * things:   [{ kind: 'wall' ou 'portal', square, left, yours, foe }]  foe: é um portal do adversário
+   * things:   [{ kind: 'wall' ou 'portal', square, left, yours, pair }]  pair: os dois portais do mesmo par têm a mesma cor
+   * trips:    [{ id, from, to }]  peças que, para chegar a esta posição, entraram no portal de from e saíram no de to
+   * lastMove: as casas do último lance
    * Cada peça tem um id fixo: o elemento dela desliza até a casa nova, peças que
    * sumiram somem com fade e peças novas aparecem.
    */
-  setPosition(position, { lastMove = null, check = null, things = [] } = {}) {
+  setPosition(position, { lastMove = [], check = null, things = [], trips = [] } = {}) {
     this.state = { lastMove, check };
     this.#release(); // a posição mudou: o que estava na mão não vale mais
     const old = new Map([...this.pieceEls.values()].map((el) => [el.dataset.id, el]));
     const next = new Map();
+    // só viaja quem ainda vê o portal aberto: redesenhar a mesma posição, ou voltar a ela, não repete a animação
+    const going = calm() ? [] : trips.filter((t) => this.thingEls.has(`portal ${t.from}`) && position.some((p) => p.id === t.id && p.square === t.to));
 
     for (const p of position) {
+      const trip = going.find((t) => t.id === p.id);
       let el = old.get(String(p.id));
       old.delete(String(p.id));
       if (!el) {
-        el = this.#spawn('piece', p.square);
+        el = this.#spawn('piece', trip?.from ?? p.square);
         el.dataset.id = p.id;
       }
       const look = p.color + p.type;
@@ -166,7 +176,10 @@ export class Board {
       }
       const fx = p.fx ?? [];
       el.innerHTML = fx.length ? fx.map((f) => `<span class="fx fx--${f.kind}">${FX_ART[f.kind] ?? ''}</span>`).join('') + badges(fx) : '';
+      const start = el.style.transform;
       this.#place(el, p.square);
+      if (el.style.transform !== start) this.trips.get(el)?.cancel();
+      if (trip) this.#travel(el, start, trip);
       next.set(p.square, el);
     }
     for (const el of old.values()) vanish(el);
@@ -178,11 +191,16 @@ export class Board {
       const { kind, square } = thing, key = `${kind} ${square}`;
       const el = oldThings.get(key) ?? this.#spawn(kind, square);
       oldThings.delete(key);
-      el.classList.toggle('is-foe', !!thing.foe);
+      if (thing.pair) el.dataset.pair = thing.pair;
       el.innerHTML = (kind === 'wall' ? WALL_SVG : '<i></i>') + badges([thing]);
       this.thingEls.set(key, el);
     }
-    for (const el of oldThings.values()) vanish(el);
+    for (const [key, el] of oldThings) {
+      const square = key.slice(-2), trip = key.startsWith('portal') && going.find((t) => t.from === square || t.to === square);
+      if (!trip) { vanish(el); continue; }
+      el.dataset.sq = square;
+      setTimeout(() => vanish(el), TRIP * (trip.from === square ? 0.45 : 0.85)); // cada ponta se fecha depois que a peça passa
+    }
 
     this.clearAnnotations();
     this.clearSelection();
@@ -196,6 +214,24 @@ export class Board {
     if (cls === 'portal') this.piecesEl.prepend(el); else this.piecesEl.append(el); // as peças passam por cima do portal
     setTimeout(() => el.classList.remove('spawning'), 260);
     return el;
+  }
+
+  /** A peça desliza até o portal, some girando dentro dele e sai pelo outro. start: onde ela estava (ou a mão que a soltou). */
+  #travel(el, start, { from, to }) {
+    const at = (sq, turn = 0, size = 1) => {
+      const [c, r] = this.#colRow(sq);
+      return { transform: `translate(${c * 100}%, ${r * 100}%) rotate(${turn}deg) scale(${size})` };
+    };
+    const trip = el.animate([
+      { transform: start, easing: 'ease-in-out' },
+      { ...at(from), offset: 0.26, easing: 'ease-in' },
+      { ...at(from, 220, 0), offset: 0.56, easing: 'step-end' },
+      { ...at(to, -220, 0), offset: 0.57, easing: 'cubic-bezier(.2, .9, .3, 1.25)' },
+      at(to),
+    ], TRIP);
+    this.trips.set(el, trip);
+    trip.onfinish = trip.oncancel = () => { if (this.trips.get(el) === trip) this.trips.delete(el); };
+    this.ctl.onTrip?.();
   }
 
   /** Faz as casas piscarem, para você ver onde algo aconteceu. look: 'boom' (explosão), 'good' (verde) ou 'bad' (vermelho). */
@@ -264,7 +300,7 @@ export class Board {
   #paintMarks() {
     const { lastMove, check } = this.state;
     for (const [sq, d] of this.sqEls) {
-      d.classList.toggle('last', !!lastMove && (lastMove.from === sq || lastMove.to === sq));
+      d.classList.toggle('last', lastMove.includes(sq));
       d.classList.toggle('selected', this.selected === sq);
       d.classList.toggle('check', check === sq);
       const t = this.showHints && this.targets.find((x) => x.to === sq);

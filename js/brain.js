@@ -11,7 +11,7 @@
 
 import {
   legalMoves, play, endTurn, inCheck, gameResult, positionKey, toUci, toFen, sqIdx, step, forward, other,
-  engineView, isPlain, lurks, isAttacked,
+  engineView, isPlain, lurks, isAttacked, travels, landing, ICE_TURNS,
 } from './rules.js';
 import { powerActions, isBanned, lockedTurns } from './power-rules.js';
 import { getPower } from './powers.js';
@@ -84,11 +84,12 @@ export class Brain {
    *   nest:  quantas vezes um lance desses pode levar a outro
    */
   async evaluate(st, depth, { solid = false, legal = null, nest = 2 } = {}) {
+    if (this.late) return null;
     if (!legal && isPlain(st)) return this.#ask(toFen(st), depth);
     legal ??= legalMoves(st);
     if (!legal.length) return { cp: inCheck(st) || inCheck(endTurn(st), st.turn) ? -MATE : 0, pv: [] };
     const view = engineView(st, { legal, solid });
-    const odd = nest ? view.odd.filter((m) => !view.fen || m.capSq != null || m.portal) : [];
+    const odd = nest ? view.odd.filter((m) => !view.fen || m.capSq != null || travels(st, m)) : [];
     const notes = await Promise.all([
       view.fen && this.#ask(view.fen, depth, view.exact ? [] : view.moves, view.bias),
       ...odd.map(async (m) => {
@@ -100,11 +101,12 @@ export class Brain {
   }
 
   /**
-   * Nota de uma posição em que um efeito ainda vai durar (muralha, trincheira, gelo, um portal pronto
-   * para ser usado...). O Stockfish só respeita o efeito no lance imediato; por isso abrimos os
-   * próximos lances um a um, com o efeito valendo, e só então pedimos a nota.
+   * Nota de uma posição em que um efeito ainda vai durar (muralha, trincheira, gelo, um portal ao
+   * alcance de alguém...). O Stockfish só respeita o efeito no lance imediato; por isso abrimos os
+   * próximos lances um a um, com o efeito valendo, e só então pedimos a nota. Um portal se fecha assim
+   * que alguém passa por ele: para ele, basta abrir um lance.
    */
-  async unfold(st, depth, widths = [4, 3]) {
+  async unfold(st, depth, widths = lasts({ ...st, portals: [] }) ? [4, 3] : [4]) {
     if (!widths.length || !lasts(st)) return this.evaluate(st, depth);
     const top = (await this.rank(st, Math.max(2, 4 - this.trim))).slice(0, widths[0]);
     if (!top.length) return this.evaluate(st, depth);
@@ -116,8 +118,8 @@ export class Brain {
   // ---------- listar o que dá para fazer ----------
   /** Lances normais de quem está na vez, do melhor para o pior: [{ uci, move, state, value, pv }]. */
   async rank(st, depth) {
-    const list = await Promise.all(legalMoves(st).map(async (move) => {
-      const state = play(st, move), r = await this.evaluate(state, depth);
+    const list = await Promise.all((this.late ? [] : legalMoves(st)).map(async (move) => {
+      const state = play(st, move), r = await this.evaluate(state, depth, { nest: 1 });
       return r && { uci: toUci(move), move, state, value: -r.cp, pv: r.pv };
     }));
     return list.filter(Boolean).sort((a, b) => b.value - a.value);
@@ -125,7 +127,8 @@ export class Brain {
 
   /** Usos de poderes que vale a pena examinar, com uma nota rápida: [{ id, path, uci, state, value }]. */
   async survey(st, depth, normal, ids = readyPowers(st), hasty = false) {
-    const found = ids.flatMap((id) => [...this.#uses(st, id, normal, hasty), ...(hasty ? hastyUses(st, id, normal) : [])]);
+    const found = (await Promise.all(ids.map((id) => (id === 'recuo' ? this.#retreatUses(st, depth)
+      : [...this.#uses(st, id, normal, hasty), ...(hasty ? hastyUses(st, id, normal) : [])])))).flat();
     await Promise.all(found.map(async (o) => { o.value = await this.#glance(o, depth); }));
     return found.filter((o) => o.value > -Infinity).sort((a, b) => b.value - a.value);
   }
@@ -141,6 +144,14 @@ export class Brain {
       const ahead = st.board[step(i, 0, forward(st.turn))];
       return ahead && ahead.color !== st.turn;
     });
+  }
+  /** Recuo: um peão volta e o bot ainda joga. Para cada peão que pode voltar, o Stockfish diz o melhor lance depois disso. */
+  async #retreatUses(st, depth) {
+    const found = await Promise.all(powerActions(st, 'recuo').map(async ({ path, state }) => {
+      const r = await this.evaluate(state, depth + 1), move = r && legalMoves(state).find((m) => toUci(m) === r.pv[0]);
+      return move && { id: 'recuo', path, uci: toUci(move), move, between: state, state: play(state, move) };
+    }));
+    return found.filter(Boolean);
   }
   async #glance(o, depth) {
     if (o.judge || o.id === 'veterano') return (await this.verify(o, depth))?.value ?? -Infinity;
@@ -158,7 +169,7 @@ export class Brain {
     return normal.slice(0, 3).flatMap((o) => {
       const reply = legalMoves(o.state).find((m) => toUci(m) === o.pv[0]);
       if (reply?.capSq == null || o.state.board[reply.from].type === 'k') return [];
-      const target = reply.capSq === o.move.to ? o.move.from : reply.capSq;
+      const target = reply.capSq === landing(st, o.move) ? o.move.from : reply.capSq;
       const a = actions.find((x) => x.path[0] === target);
       if (!a) return [];
       const state = play(a.state, o.move), caught = play(state, reply);
@@ -201,14 +212,14 @@ export class Brain {
 
   /**
    * O adversário tem uma Vingança ativa, e o bot não sabe em qual peça. Quanto ele arrisca, em média,
-   * se esta opção captura alguma coisa: a peça dele ficaria congelada no turno seguinte.
+   * se esta opção captura alguma coisa: a peça dele ficaria congelada por alguns turnos.
    */
   async ambush(st, o, depth) {
     const i = taker(st, o), piece = o.state.board[i]; // sem peça ali, era um peão com bomba que explodiu ao capturar
     if (!piece || piece.type === 'k' || !st.vengeances.some((v) => v.color !== st.turn)) return 0;
     const options = new Set(legalMoves(st).map((m) => m.capSq).filter((x) => x != null)); // peças que ele pode capturar agora
     const board = o.state.board.slice();
-    board[i] = { ...piece, frozen: st.turnNo + 2 };
+    board[i] = { ...piece, frozen: st.turnNo + 2 * ICE_TURNS };
     const r = await this.unfold({ ...o.state, board }, depth);
     return r ? Math.max(0, soft(o.value) - soft(-r.cp)) / (options.size + 1) : 0;
   }
@@ -277,12 +288,17 @@ export class Brain {
     // 1. olhada rápida em tudo
     const normal = await this.rank(st, shallow);
     if (this.late || !normal.length) return null;
+    // se o tempo acabar daqui para a frente, vale o lance do Stockfish do nível, a menos que um efeito que ele não vê o estrague
+    const rushed = async () => {
+      const uci = await base, o = normal.find((x) => x.uci === uci), spoiled = !o || (!isPlain(st) && normal[0].value - o.value > 150);
+      return { power: null, uci: spoiled ? normal[0].uci : uci, gain: 0 };
+    };
     let lost = hopeless(normal); // se todo lance normal leva mate, não há por que guardar poder nenhum
     const price = (o) => (o.id && !lost ? priceOf(st, o.id, normal[0].value) * (mind.price ?? 1) : 0);
     const worth = (o) => soft(o.value) - (o.risk ?? 0), score = (o) => worth(o) - price(o);
     const byScore = (a, b) => score(b) - score(a);
     const quick = (await this.survey(st, shallow, normal, ids, hasty)).sort(byScore);
-    if (this.late) return null;
+    if (this.late) return rushed();
 
     // 2. confere de perto os melhores lances normais e os poderes que parecem compensar
     const uci = await base;
@@ -291,8 +307,8 @@ export class Brain {
     const verified = async (list) => (await Promise.all(list.map((o) => this.verify(o, deep)))).filter(Boolean);
     const [plain, spent] = await Promise.all([verified(normal.filter((o, i) => i < 4 || o.uci === uci)), verified(promising)]);
     // pensando mais fundo, a melhor resposta do adversário pode ser outra: refaz os poderes que dependem dela
-    const free = await this.survey(st, deep, plain, ids.filter((id) => getPower(id).free && id !== 'coroacao'), hasty);
-    if (this.late || !plain.length) return null;
+    const free = await this.survey(st, deep, plain, ids.filter((id) => getPower(id).free && !['coroacao', 'recuo'].includes(id)), hasty);
+    if (this.late || !plain.length) return rushed();
     for (const o of plain) {
       const end = past.length > 8 && gameResult(o.state, [...past, o.state]);
       if (end && end !== 'checkmate') { o.value = 0; o.draw = true; }
@@ -322,7 +338,7 @@ export class Brain {
       const again = async (list) => (await Promise.all(list.map((o) => (o.draw ? o : this.verify(o, deep + mind.recheck)))))
         .filter(Boolean).sort(byScore);
       [rivals, shots] = await Promise.all([again(rivals.filter((o, i) => i < 2 || o.uci === uci)), again(shots.slice(0, 2))]);
-      if (!rivals.length) return null;
+      if (!rivals.length) return rushed();
     }
 
     // 5. decide: o poder precisa ganhar mais do que custa; na dúvida, guarda (no Draft, prestes a perdê-lo, usa)
@@ -383,7 +399,7 @@ function crownUses(st) {
 function freeUses(st, id, normal) {
   const out = [];
   for (const a of powerActions(st, id)) {
-    const useful = normal.filter((o) => stops(id, a.path[0], o));
+    const useful = normal.filter((o) => stops(st, id, a.path[0], o));
     if (!useful.length) continue;
     const allowed = new Set(legalMoves(a.state).map(toUci));
     for (const { uci, move } of useful) {
@@ -411,11 +427,11 @@ function hastyUses(st, id, normal) {
     return id === 'guardacostas' && !state.guards.length ? [] : [{ id, path: a.path, uci, move, state }];
   }));
 }
-function stops(id, target, { move, pv }) {
+function stops(st, id, target, { move, pv }) {
   const from = (uci) => sqIdx(uci.slice(0, 2)), to = (uci) => sqIdx(uci.slice(2, 4));
   if (!pv[0]) return false;
   if (id === 'congelar') return from(pv[0]) === target;
-  const sq = target === move.from ? move.to : target; // onde a peça protegida vai estar
+  const sq = target === move.from ? landing(st, move) : target; // onde a peça protegida vai estar
   return to(pv[0]) === sq || (id === 'trincheira' && !!pv[2] && from(pv[1]) !== sq && to(pv[2]) === sq);
 }
 
@@ -423,6 +439,9 @@ function stops(id, target, { move, pv }) {
 function taker(st, o) {
   const lost = (s) => s.captured[other(st.turn)].length;
   if (lost(o.state) === lost(st)) return -1;
-  if (o.move) return o.move.to;
+  if (o.move) {
+    const { id } = (o.between ?? st).board[o.move.from];
+    return o.state.board.findIndex((p) => p?.id === id);
+  }
   return { camelo: o.path[1], rastro: o.path[1], lanca: o.path[1], bateevolta: o.path[0] }[o.id] ?? -1;
 }
