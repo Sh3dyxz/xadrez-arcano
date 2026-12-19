@@ -8,8 +8,8 @@ import { EFFECTS } from './effects.js';
 import { luckyUses } from './power-rules.js';
 import { hasMoves, freezes, other } from './rules.js';
 
-/** Os efeitos que podem sair: todos os que ficam em uma peça. */
-export const LUCK = EFFECTS.filter((e) => e.onPiece);
+/** Os efeitos que podem sair: os marcados com drawn em effects.js. */
+export const LUCK = EFFECTS.filter((e) => e.drawn);
 
 /**
  * Chance de cada efeito em relação aos outros. Bomba e Veterano já custam um turno como poder; de graça e

@@ -6,6 +6,7 @@ import { POWERS, MAX_POINTS, getPower, totalCost } from './powers.js';
 import { powerActions, powerStatus, LOCKED_TURNS } from './power-rules.js';
 import { EFFECTS, getEffect, effectOf } from './effects.js';
 import { stir } from './chaos.js';
+import { Clock, TIMES, clockText, turnBudget } from './clock.js';
 import { pickBotKit } from './power-values.js';
 import {
   newGame, legalMoves, play, toSan, toUci, inCheck, kingSq, gameResult, sqName, sqIdx, other, NO_EFFECTS,
@@ -29,6 +30,7 @@ const defaults = {
   loadout: [], // ids dos poderes equipados
   botPowers: true, // o bot joga com 3 poderes?
   chaos: false, // modo Chaos? (ver chaos.js)
+  minutes: 0, // tempo de cada lado no relógio; 0 = sem tempo (ver clock.js)
   sound: true,
   hints: true,
   coords: true,
@@ -37,17 +39,24 @@ const defaults = {
 const save = Object.assign({}, defaults, load(SAVE_KEY));
 save.loadout = [...new Set(save.loadout)].filter(getPower);
 while (totalCost(save.loadout) > MAX_POINTS) save.loadout.pop();
+if (!TIMES.includes(save.minutes)) save.minutes = defaults.minutes;
 const persist = () => store(SAVE_KEY, save);
 
 // ======================================================
 // Navegação entre telas
 // ======================================================
+/** Aonde o botão de voltar leva. O inventário também pode ser aberto no meio da escolha de partida. */
+const parent = { setup: 'menu', match: 'setup', inventory: 'menu', options: 'menu', game: 'menu' };
+const currentScreen = () => $('.screen.is-active').dataset.screen;
 function show(name) {
+  $('#toast').classList.remove('on'); // um aviso vale só para a tela em que apareceu
+  if (name === 'inventory') parent.inventory = currentScreen() === 'match' ? 'match' : 'menu';
   $$('.screen').forEach((s) => s.classList.toggle('is-active', s.dataset.screen === name));
   document.body.classList.toggle('in-game', name === 'game');
   tintChaos(name === 'game' && game.state.chaos);
   if (name === 'menu') renderMenu();
-  if (name === 'setup') renderSetup();
+  if (name === 'setup') renderLevels();
+  if (name === 'match') renderMatchSetup();
   if (name === 'inventory') focusPower(smallScreen.matches ? null : focusedPower);
   // fora do menu existe um passo a mais no histórico, para o botão "voltar" do celular
   if (name !== 'menu' && !history.state?.inside) setHistory('pushState', { inside: true });
@@ -59,16 +68,16 @@ const tintChaos = (on) => document.body.classList.toggle('is-chaos', !!on);
 function setHistory(how, state) {
   try { history[how](state, ''); } catch { /* o botão "voltar" só perde o atalho para o menu */ }
 }
-/** Botão "voltar" do celular: fecha o que estiver por cima ou volta ao menu, em vez de sair do jogo. */
+/** Botão "voltar" do celular: fecha o que estiver por cima ou volta uma tela, em vez de sair do jogo. */
 let goingBack = false; // fomos nós que pedimos para voltar, ao abrir o menu
 addEventListener('popstate', () => {
-  const screen = $('.screen.is-active').dataset.screen;
+  const screen = currentScreen();
   if (screen === 'menu' || history.state?.inside) goingBack = false;
   else if (goingBack || board.interrupted || closeTop()) { goingBack = false; setHistory('pushState', { inside: true }); }
   else {
     if (screen === 'game') leaveMatch();
     $('#modal-result').hidden = true;
-    show('menu');
+    show(parent[screen]);
   }
 });
 /** Fecha a pergunta, o painel ou a escolha de alvo que estiver aberta. Retorna se havia alguma. */
@@ -82,10 +91,10 @@ function closeTop() {
   return true;
 }
 document.addEventListener('click', (e) => {
-  const btn = e.target.closest('[data-goto]');
+  const btn = e.target.closest('[data-goto], [data-back]');
   if (!btn) return;
   sfx.click();
-  show(btn.dataset.goto);
+  show(btn.dataset.goto ?? parent[currentScreen()]);
 });
 
 // ======================================================
@@ -148,14 +157,14 @@ function renderMenu() {
   const match = savedMatch();
   $('#btn-resume').hidden = !match;
   $('#btn-play').classList.toggle('menu-btn--primary', !match);
-  if (match) $('#resume-hint').textContent = `${botName(getLevel(match.level))}${match.state.chaos ? ' · Chaos' : ''} · lance ${Math.ceil(match.history.length / 2)}`;
+  if (match) $('#resume-hint').textContent = `${botName(getLevel(match.level))}${match.state.chaos ? ' · Chaos' : ''} · lance ${Math.ceil(match.history.length / 2)}${match.clock ? ` · ${clockText(match.clock.left[match.player])}` : ''}`;
   const eq = equippedPowers();
   $('#menu-loadout').innerHTML = eq.map((p) => powerIcon(p)).join('');
   $('#menu-loadout-hint').textContent = eq.length ? plural(eq.length, 'poder equipado', 'poderes equipados') : 'Equipe seus poderes';
 }
 
-// ---------------- Escolha de partida ----------------
-function renderSetup() {
+// ---------------- Nova partida, passo 1: o adversário ----------------
+function renderLevels() {
   $('#levels').innerHTML = LEVELS.map((l) => `
     <button class="level ${l.max ? 'level--max' : ''} ${save.level === l.id ? 'is-selected' : ''}" data-level="${l.id}" role="radio" aria-checked="${save.level === l.id}">
       <div class="level__top">
@@ -166,40 +175,56 @@ function renderSetup() {
       <p class="level__desc">${l.desc}</p>
       <div class="level__pips">${Array.from({ length: 6 }, (_, i) => `<i class="${i < l.pips ? 'on' : ''}"></i>`).join('')}</div>
     </button>`).join('');
-  $('#level-note').textContent = getLevel(save.level).desc;
-  tintChaos(save.chaos);
-  $$('#mode-picker button').forEach((b) => b.classList.toggle('is-selected', (b.dataset.mode === 'chaos') === save.chaos));
-  $('#mode-note').textContent = save.chaos
-    ? 'Sem poderes: a cada turno, a sorte dá um efeito positivo a uma peça de quem jogou ou um negativo a uma do adversário.'
-    : 'Xadrez com os poderes que cada lado trouxer.';
-  $('#btn-effects').hidden = !save.chaos;
-  $$('#color-picker button').forEach((b) => b.classList.toggle('is-selected', b.dataset.color === save.color));
-  $$('#bot-powers-picker button').forEach((b) => b.classList.toggle('is-selected', (b.dataset.bot === 'on') === save.botPowers));
-  $('#setup-loadout').innerHTML = equippedPowers().map((p) => powerIcon(p)).join('') || '<span class="mini-loadout__empty">Nenhum</span>';
 }
 $('#levels').addEventListener('click', (e) => {
   const b = e.target.closest('[data-level]');
   if (!b) return;
   sfx.click();
-  save.level = b.dataset.level; persist(); renderSetup();
+  save.level = b.dataset.level; persist(); show('match');
+});
+
+// ---------------- Nova partida, passo 2: modo, tempo e o resto ----------------
+$('#time-picker').innerHTML = TIMES.map((n) => `
+  <button class="choice choice--time" data-minutes="${n}" role="radio">
+    <strong>${n || '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12c-2-2.7-3.4-4-5.4-4a4 4 0 0 0 0 8c2 0 3.4-1.3 5.4-4s3.4-4 5.4-4a4 4 0 0 1 0 8c-2 0-3.4-1.3-5.4-4z"/></svg>'}</strong>
+    <span>${n ? (n === 1 ? 'minuto' : 'minutos') : 'Sem tempo'}</span>
+  </button>`).join('');
+function renderMatchSetup() {
+  const pick = (box, isOn) => $$(`${box} button`).forEach((b) => { b.classList.toggle('is-selected', isOn(b.dataset)); b.setAttribute('aria-checked', isOn(b.dataset)); });
+  tintChaos(save.chaos);
+  $('#match-rival').textContent = `Contra o ${botName(getLevel(save.level))}`;
+  pick('#mode-picker', (d) => (d.mode === 'chaos') === save.chaos);
+  pick('#time-picker', (d) => +d.minutes === save.minutes);
+  pick('#color-picker', (d) => d.color === save.color);
+  pick('#bot-powers-picker', (d) => (d.bot === 'on') === save.botPowers);
+  $('#time-note').textContent = save.minutes
+    ? `${plural(save.minutes, 'minuto', 'minutos')} para cada lado. Quem ficar sem tempo perde.`
+    : 'Sem relógio: pense o quanto quiser.';
+  $('#setup-loadout').innerHTML = equippedPowers().map((p) => powerIcon(p)).join('') || '<span class="mini-loadout__empty">Nenhum</span>';
+}
+$('#time-picker').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-minutes]');
+  if (!b) return;
+  sfx.click();
+  save.minutes = +b.dataset.minutes; persist(); renderMatchSetup();
 });
 $('#color-picker').addEventListener('click', (e) => {
   const b = e.target.closest('[data-color]');
   if (!b) return;
   sfx.click();
-  save.color = b.dataset.color; persist(); renderSetup();
+  save.color = b.dataset.color; persist(); renderMatchSetup();
 });
 
 $('#bot-powers-picker').addEventListener('click', (e) => {
   const b = e.target.closest('[data-bot]');
   if (!b) return;
   sfx.click();
-  save.botPowers = b.dataset.bot === 'on'; persist(); renderSetup();
+  save.botPowers = b.dataset.bot === 'on'; persist(); renderMatchSetup();
 });
 $('#mode-picker').addEventListener('click', (e) => {
   const b = e.target.closest('[data-mode]');
   if (!b) return;
-  save.chaos = b.dataset.mode === 'chaos'; persist(); renderSetup();
+  save.chaos = b.dataset.mode === 'chaos'; persist(); renderMatchSetup();
   if (save.chaos) sfx.power(); else sfx.click();
 });
 
@@ -207,7 +232,7 @@ $('#mode-picker').addEventListener('click', (e) => {
 /** Todos os efeitos do jogo, separados em positivos e negativos. */
 for (const good of [true, false]) {
   $(good ? '#effects-good' : '#effects-bad').innerHTML = EFFECTS.filter((e) => e.good === good).map((e) => `
-    <li>${effectIcon(e)}<p><strong>${e.name}</strong>${!e.onPiece ? '<em>só no Clássico</em>' : e.rare ? '<em>raro</em>' : ''}${e.text}</p></li>`).join('');
+    <li>${effectIcon(e)}<p><strong>${e.name}</strong>${!e.drawn ? '<em>só no Clássico</em>' : e.rare ? '<em>raro</em>' : ''}${e.text}</p></li>`).join('');
 }
 for (const id of ['#btn-effects', '#chaos-tag', '#luck']) $(id).addEventListener('click', () => { sfx.click(); $('#modal-effects').hidden = false; });
 $('#modal-effects').addEventListener('click', (e) => {
@@ -374,6 +399,7 @@ const game = {
   mark: null,          // casas destacadas do último lance
   freePower: null,     // poder livre usado neste turno, à espera do lance normal: { id, note }
   botPower: null,      // poder que o bot acabou de usar: { id, where }
+  clock: null,         // relógio da partida (ver clock.js); null = sem tempo
   targeting: null,     // escolhendo alvo: { id, actions, picks }
   viewPly: null,       // null = posição atual; número = revendo o tabuleiro depois daquele lance
 };
@@ -516,8 +542,13 @@ function savedMatch() {
   return m?.v === MATCH_VERSION ? m : null;
 }
 function saveMatch() {
-  const { level, player, state, mark, freePower, botPower, history, over } = game;
-  store(MATCH_KEY, over ? null : { v: MATCH_VERSION, level: level.id, player, state, mark, freePower, botPower, history });
+  const { level, player, state, mark, freePower, botPower, clock, history, over } = game;
+  store(MATCH_KEY, over ? null : { v: MATCH_VERSION, level: level.id, player, state, mark, freePower, botPower, clock: clock?.save(), history });
+}
+/** Saindo no meio de um turno: a partida salva é a do último lance, mas o tempo gasto desde então conta. */
+function saveClock() {
+  const saved = !game.over && game.clock && savedMatch();
+  if (saved) store(MATCH_KEY, { ...saved, clock: game.clock.save() });
 }
 
 // ---------------- Começo da partida ----------------
@@ -528,18 +559,22 @@ function startGame() {
   const botKit = save.botPowers && !save.chaos ? pickBotKit(kit, level) : [];
   const state = { ...newGame({ [player]: kit, [other(player)]: botKit }), chaos: save.chaos };
   store(MATCH_KEY, null);
-  openMatch({ level, player, state, mark: null, freePower: null, botPower: null, history: [{ state, mark: null }] });
+  openMatch({
+    level, player, state, mark: null, freePower: null, botPower: null, history: [{ state, mark: null }],
+    clock: save.minutes ? new Clock(save.minutes) : null,
+  });
   if (botKit.length) toast(`O bot trouxe ${botKit.map((id) => getPower(id).name).join(', ').replace(/, ([^,]*)$/, ' e $1')}.`, 4500);
 }
 
 function resumeGame() {
   const saved = savedMatch();
   if (!saved) { renderMenu(); return; } // ela terminou em outra aba
-  const { level, player, state, mark, freePower, botPower, history } = saved;
+  const { level, player, state, mark, freePower, botPower, clock, history } = saved;
   // uma partida de antes dos poderes novos não tem todos os campos, e uma do Chaos de antes pode ter poderes
   const full = (st) => ({ ...NO_EFFECTS, ...st, ...(st.chaos && { powers: { w: [], b: [] } }) });
   openMatch({
     level: getLevel(level), player, state: full(state), mark, freePower, botPower,
+    clock: clock ? new Clock(clock.minutes, clock.left) : null,
     history: history.map((h) => ({ ...h, state: full(h.state) })),
   });
 }
@@ -561,6 +596,9 @@ async function openMatch(match) {
   setDrawing(false);
   show('game');
   refresh();
+  $$('.clock').forEach((el) => { el.hidden = !game.clock; });
+  warned = !!game.clock?.isLow(player);
+  syncClock();
   sfx.start();
 
   try {
@@ -575,15 +613,60 @@ async function openMatch(match) {
 function engineFailed() {
   game.over = true;
   game.thinking = false;
+  syncClock();
   $('#thinking').classList.remove('on');
   refresh();
   setStatus('Stockfish não carregou');
   toast('Não foi possível iniciar o Stockfish. Recarregue a página.', 6000);
 }
 
+// ---------------- Relógio ----------------
+// Só anda com a partida na tela, e só depois que cada lado fez o seu primeiro lance.
+let clockTimer = null, warned = false; // warned: o aviso de pouco tempo já tocou
+function syncClock() {
+  const { clock, state, player } = game;
+  const on = !!clock && !game.over && !document.hidden && game.history.length > 2
+    && (state.turn === player || game.thinking); // o do bot espera o Stockfish carregar
+  clock?.run(on ? state.turn : null);
+  clearInterval(clockTimer);
+  if (on) clockTimer = setInterval(tick, 100);
+  drawClock();
+}
+function drawClock() {
+  const { clock, player } = game;
+  if (!clock) return;
+  for (const [id, color] of [['#clock-top', other(player)], ['#clock-bottom', player]]) {
+    const el = $(id), text = clockText(clock.read(color));
+    if (el.textContent !== text) el.textContent = text;
+    el.classList.toggle('is-on', clock.running === color);
+    el.classList.toggle('is-low', clock.isLow(color));
+  }
+}
+function tick() {
+  if (outOfTime()) return;
+  drawClock();
+  if (!warned && game.state.turn === game.player && game.clock.isLow(game.player)) { warned = true; sfx.low(); }
+}
+/** Acabou o tempo de quem está na vez? Se sim, encerra a partida. */
+function outOfTime() {
+  const { clock, state, player } = game;
+  if (game.over || !clock || clock.read(state.turn) > 0) return false;
+  const mine = state.turn === player;
+  while (closeTop()); // uma escolha que ficou aberta não vale mais
+  if (game.thinking) bot.stop();
+  setThinking(false);
+  if (mine) endGame('lose', 'Derrota', 'Seu tempo acabou.');
+  else endGame('win', 'Vitória', `O tempo do bot acabou. Você venceu o nível ${game.level.name}.`);
+  refresh();
+  saveMatch(); // acabou: não fica nada para continuar
+  return true;
+}
+document.addEventListener('visibilitychange', () => { syncClock(); if (document.hidden) saveClock(); });
+
 // ---------------- Lances ----------------
 /** Registra o fim de um turno (lance normal ou poder que gasta turno). */
 function commitTurn(state, { mark, label, power = null, note = '', capture = false }) {
+  if (outOfTime()) return;
   // modo Chaos: a sorte age no fim de cada turno, menos no que termina a partida
   if (state.chaos && !gameResult(state, [...game.history.map((h) => h.state), state])) state = stir(state);
   const news = happenings(state), boom = news.some((n) => n.boom), luck = news.find((n) => n.effect)?.effect;
@@ -609,6 +692,7 @@ function commitTurn(state, { mark, label, power = null, note = '', capture = fal
   else sfx.move();
   if (luck) sfx.luck(luck.good);
   checkGameOver();
+  syncClock();
   saveMatch();
 }
 
@@ -672,18 +756,19 @@ const pause = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 function setThinking(on) {
   game.thinking = on;
   $('#thinking').classList.toggle('on', on);
+  syncClock();
 }
 
 async function botTurn() {
-  const { token, state } = game;
+  const { token, state, clock } = game;
   const stale = () => token !== game.token || game.over;
   setThinking(true);
   renderStatus();
   renderPowerBar();
 
-  const t0 = performance.now();
-  const plan = await bot.choose(state, game.history.map((h) => h.state));
-  await pause(450 - (performance.now() - t0)); // para o lance do bot não parecer instantâneo
+  const t0 = performance.now(), left = clock?.read(state.turn), hurry = (ms) => Math.min(ms, turnBudget(left));
+  const plan = await bot.choose(state, game.history.map((h) => h.state), left);
+  await pause(hurry(450) - (performance.now() - t0)); // para o lance do bot não parecer instantâneo
   if (stale()) return;
 
   if (plan.power) {
@@ -693,7 +778,7 @@ async function botTurn() {
     announcePower(id, path);
     if (!getPower(id).free) setThinking(false);
     if (applyPower(id, action, benefit(plan))) return;
-    await pause(1500); // tempo de ver o poder antes do lance
+    await pause(hurry(1500)); // tempo de ver o poder antes do lance
     if (stale()) return;
   }
   setThinking(false);
@@ -819,13 +904,16 @@ const DRAW_TEXT = {
 function checkGameOver() {
   const result = gameResult(game.state, game.history.map((h) => h.state));
   if (!result) return;
+  if (result !== 'checkmate') endGame('draw', 'Empate', DRAW_TEXT[result]);
+  else if (game.state.turn !== game.player) endGame('win', 'Vitória', `Xeque-mate! Você venceu o nível ${game.level.name}.`);
+  else endGame('lose', 'Derrota', 'Xeque-mate. O bot encontrou o caminho até seu rei.');
+}
+/** Encerra a partida; o resultado aparece logo depois, para dar tempo de ver o último lance. */
+function endGame(...args) {
   game.over = true;
+  syncClock();
   renderStatus();
   renderPowerBar();
-  let args;
-  if (result !== 'checkmate') args = ['draw', 'Empate', DRAW_TEXT[result]];
-  else if (game.state.turn !== game.player) args = ['win', 'Vitória', `Xeque-mate! Você venceu o nível ${game.level.name}.`];
-  else args = ['lose', 'Derrota', 'Xeque-mate. O bot encontrou o caminho até seu rei.'];
   const token = game.token;
   setTimeout(() => { if (token === game.token) showResult(...args); }, 700);
 }
@@ -833,7 +921,7 @@ function checkGameOver() {
 function showResult(kind, title, text) {
   const crestPiece = kind === 'win' ? pieceUrl(game.player, 'k') : kind === 'lose' ? pieceUrl(other(game.player), 'k') : pieceUrl('w', 'p');
   $('#result-crest').innerHTML = `<img src="${crestPiece}" alt="">`;
-  $('#result-eyebrow').textContent = `${game.level.name}${game.state.chaos ? ' · Chaos' : ''} · ${plural(Math.ceil((game.history.length - 1) / 2), 'lance', 'lances')}`;
+  $('#result-eyebrow').textContent = `${game.level.name}${game.state.chaos ? ' · Chaos' : ''}${game.clock ? ` · ${game.clock.minutes} min` : ''} · ${plural(Math.ceil((game.history.length - 1) / 2), 'lance', 'lances')}`;
   const t = $('#result-title');
   t.textContent = title;
   t.className = 'result-title ' + (kind === 'win' ? 'win' : '');
@@ -1048,6 +1136,7 @@ $('#btn-resign').addEventListener('click', async () => {
 // sair não perde a partida: ela continua salva e aparece em "Continuar"
 $('#btn-menu').addEventListener('click', () => { sfx.click(); leaveMatch(); show('menu'); });
 function leaveMatch() {
+  saveClock();
   game.over = true;
   game.token++;
   if (game.thinking) bot.stop();

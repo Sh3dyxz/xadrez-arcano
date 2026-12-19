@@ -341,11 +341,11 @@ export function positionKey(st) {
   return `${b}${st.turn}${epUsable ? st.ep : ''}|${LASTING.map((k) => (st[k].length ? JSON.stringify(st[k]) : ''))}`;
 }
 
+/** Com um Renascimento ainda disponível, um peão pode voltar: a partida não está morta. */
+const revives = (st, c) => st.captured[c].includes('p') && st.powers[c].some((p) => p.id === 'renascimento' && !p.used);
+
 function insufficientMaterial(st) {
-  // Com um Renascimento ainda disponível, um peão pode voltar: a partida não está morta
-  for (const c of ['w', 'b']) {
-    if (st.captured[c].includes('p') && st.powers[c].some((p) => p.id === 'renascimento' && !p.used)) return false;
-  }
+  if (revives(st, 'w') || revives(st, 'b')) return false;
   const rest = [];
   st.board.forEach((p, i) => { if (p && p.type !== 'k') rest.push({ t: p.type, shade: ((i & 7) + (i >> 3)) % 2 }); });
   if (rest.length <= 1) return rest.every((x) => x.t === 'b' || x.t === 'n');

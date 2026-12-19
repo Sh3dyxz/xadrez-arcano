@@ -3,6 +3,7 @@
 import {
   fromFen, newGame, legalMoves, play, endTurn, sqIdx, sqName, toUci, toSan, toFen, inCheck, isAttacked, kingSq, gameResult, engineView, isPlain, lurks, hasMoves, hideSecrets, other, relRank, NO_EFFECTS,
 } from '../js/rules.js';
+import { Clock, TIMES, clockText, turnBudget } from '../js/clock.js';
 import { powerActions, powerStatus } from '../js/power-rules.js';
 import { POWERS, MAX_POINTS, totalCost } from '../js/powers.js';
 import { EFFECTS, getEffect, effectOf } from '../js/effects.js';
@@ -47,6 +48,27 @@ await test('mate, afogamento e material insuficiente', () => {
   eq(gameResult(fromFen('7k/8/6K1/8/8/8/8/6B1 b - - 0 1')), 'material');
   const r = at('7k/8/6K1/8/8/8/8/6B1 b - - 0 1'); r.captured.w.push('p');
   eq(gameResult(r), null, 'com Renascimento disponível:');
+});
+await test('relógio: só corre o tempo de quem está na vez', () => {
+  let t = 1000; const c = new Clock(3, undefined, () => t), both = () => [c.read('w'), c.read('b')];
+  t += 5000; eq(both(), [180000, 180000], 'parado no começo:');
+  c.run('w'); t += 2500; eq(both(), [177500, 180000]);
+  c.run('w'); t += 500; eq(both(), [177000, 180000], 'mandar andar de novo não devolve tempo:');
+  c.run('b'); t += 1000; eq(both(), [177000, 179000]);
+  c.run(null); t += 60000; eq(both(), [177000, 179000], 'pausado:');
+  const { minutes, left } = JSON.parse(JSON.stringify(c.save())), d = new Clock(minutes, left, () => t);
+  d.run('b'); t += 149000; eq([d.read('w'), d.read('b'), d.isLow('b'), d.isLow('w')], [177000, 30000, true, false], 'guardado e aberto de novo:');
+  t += 99000; eq(d.read('b'), 0, 'não passa de zero:');
+  eq(TIMES, [0, 10, 3, 1]);
+  eq(new Clock(1, { w: 10000, b: 10001 }).isLow('w'), true); eq(new Clock(1, { w: 10000, b: 10001 }).isLow('b'), false);
+});
+await test('relógio: como o tempo aparece', () => {
+  eq([600000, 599999, 180000, 61000, 60000, 59001, 10000, 9950, 9900, 9400, 1000, 50, 1, 0].map(clockText),
+    ['10:00', '10:00', '3:00', '1:01', '1:00', '1:00', '0:10', '0:10', '0:09,9', '0:09,4', '0:01,0', '0:00,1', '0:00,1', '0:00']);
+});
+await test('relógio: o bot pode gastar menos quanto menos tempo tem, e 60 segundos duram 100 lances', () => {
+  eq([turnBudget(), turnBudget(600000), turnBudget(60000), turnBudget(100)], [Infinity, 24000, 2400, 40]);
+  let left = 60000; for (let i = 0; i < 100; i++) left -= turnBudget(left); yes(left > 0, `acabou: ${left}`);
 });
 await test('empate por repetição', () => {
   let s = newGame(); const h = [s];
@@ -357,7 +379,12 @@ await test('duas muralhas e exércitos impossíveis dos dois lados continuam leg
 
 // ---------- efeitos positivos e negativos, e o modo Chaos ----------
 /** Sorteio que se repete igual a cada vez que os testes rodam. */
-const dice = (seed) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+const dice = (seed) => () => { // mulberry32: um gerador mais simples desequilibra o sorteio
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
 /** Os efeitos que há no estado: [tipo, a peça ou o lado que está com ele]. */
 const marks = (st) => [
   ...st.board.flatMap((p) => (p ? EFFECTS.filter((e) => p[e.id]).map((e) => [e.id, p.color]) : [])),
@@ -386,7 +413,8 @@ await test('efeitos: todo poder que deixa um efeito está na lista, com o sinal 
   }
   eq(ALL.filter((id) => !seen.has(id)), [], 'sem posição de teste:');
   eq(EFFECTS.flatMap((e) => e.powers).filter((id) => !ALL.includes(id)), [], 'poder que não existe:');
-  eq([EFFECTS.filter((e) => e.good).length, EFFECTS.filter((e) => !e.good).length, LUCK.length], [7, 5, 9]);
+  eq([EFFECTS.filter((e) => e.good).length, EFFECTS.filter((e) => !e.good).length, LUCK.length], [7, 5, 8]);
+  yes(!LUCK.some((e) => e.id === 'marked'), 'a Marca não entra no sorteio');
 });
 await test('Chaos: positivo para quem jogou ou negativo para o outro, nunca no rei nem repetido', () => {
   for (const [fen, uci] of [
@@ -400,7 +428,7 @@ await test('Chaos: positivo para quem jogou ou negativo para o outro, nunca no r
       yes(p.type !== 'k', 'caiu no rei'); eq(marks(n), [[e.effect, e.color]]);
       eq([n.turn, n.turnNo, n.chaos, toFen(n)], [s.turn, s.turnNo, true, toFen(s)], 'a sorte não mexe nas peças:');
     }
-    for (const { id, rare } of LUCK) { const c = (count[id] ?? 0) / 30; yes(rare ? c > 2 && c < 7 : c > 10 && c < 17, `${id}: ${c}%`); }
+    for (const { id, rare } of LUCK) { const c = (count[id] ?? 0) / 30; yes(rare ? c > 2 && c < 7 : c > 11 && c < 19, `${id}: ${c}%`); }
     // com o efeito em todas as peças que podem receber, ele não sai de novo
     for (const effect of LUCK) {
       let n = s, k = 0;
@@ -545,7 +573,8 @@ await test('bot: sabe que a peça com Guarda-Costas não é de graça', async ()
   yes((await decide(tweak(fen, (st, p) => { st.guards = [{ piece: p('d3').id, pawn: p('e2').id, until: st.turnNo }]; }))).uci !== 'd8d3', 'levaria só o peão e perderia a torre');
 });
 await test('bot: tira a peça da frente do seu veterano', async () => {
-  const s = tweak('3r2k1/5ppp/3p4/4n3/4P3/8/3R1PPP/6K1 b - - 0 30', (st, p) => { p('e4').veteran = true; });
+  // com h3, o rei branco tem fuga: sem ela, largar a peça e ameaçar mate na última fileira também era bom
+  const s = tweak('3r2k1/5ppp/3p4/4n3/4P3/7P/3R1PP1/6K1 b - - 0 30', (st, p) => { p('e4').veteran = true; });
   const { uci } = await decide(s, {}, 'g8f8'); yes(uci.startsWith('e5'), `jogou ${uci}`);
 });
 await test('bot: desconfia da sua Vingança, mas não sabe em que peça ela está', async () => {

@@ -4,6 +4,7 @@
 
 import { Engine } from './engine.js';
 import { legalMoves, toUci, engineView, hideSecrets, lurks, other } from './rules.js';
+import { turnBudget } from './clock.js';
 
 const BRAIN_URL = new URL('./brain-worker.js', import.meta.url);
 /** Celular, tablet ou computador com pouca memória (4 GB ou menos). */
@@ -36,14 +37,16 @@ export class Bot {
     await this.#ready;
   }
 
-  /** Escolhe o turno: { power: { id, path } | null, uci, gain }. */
-  async choose(state, past) {
+  /** Escolhe o turno: { power: { id, path } | null, uci, gain }. left: o tempo que resta no relógio dele, em ms. */
+  async choose(state, past, left = Infinity) {
     const st = hideSecrets(state, state.turn), legal = legalMoves(st), view = engineView(st, { legal });
     const anyMove = () => toUci(legal[Math.floor(Math.random() * legal.length)]);
     if (Math.random() < (this.level.engine.blunder ?? 0)) return { power: null, uci: anyMove(), gain: 0 };
 
-    const base = this.#normalMove(view);
-    const plan = this.#needsBrain(st, view) && await this.#askBrain(st, past.map((h) => hideSecrets(h, st.turn)), base);
+    const budget = turnBudget(left);
+    const go = this.level.engine.go.replace(/movetime (\d+)/, (_, ms) => `movetime ${Math.round(Math.min(ms, budget * 0.7))}`);
+    const base = this.#normalMove(view, go);
+    const plan = this.#needsBrain(st, view) && await this.#askBrain(st, past.map((h) => hideSecrets(h, st.turn)), base, budget);
     return plan?.power || plan?.uci ? plan : { power: null, uci: (await base) ?? anyMove(), gain: 0 };
   }
 
@@ -54,17 +57,17 @@ export class Bot {
   }
 
   /** Lance normal escolhido pelo Stockfish do nível; null se ele falhar ou não entender a posição. */
-  async #normalMove(view, retry = true) {
+  async #normalMove(view, go, retry = true) {
     try {
       await this.#ready;
-      const uci = view.fen && await this.warmUp().bestMove(view.fen, this.level.engine.go, view.moves);
+      const uci = view.fen && await this.warmUp().bestMove(view.fen, go, view.moves);
       return view.moves.includes(uci) ? uci : null;
     } catch {
       // o motor caiu, ou o celular ficou bloqueado no meio da conta: religa e tenta mais uma vez
       this.#engine.stop();
       this.#ready = this.warmUp().configure(this.level);
       this.#ready.catch(() => {});
-      return retry ? this.#normalMove(view, false) : null;
+      return retry ? this.#normalMove(view, go, false) : null;
     }
   }
 
@@ -87,9 +90,9 @@ export class Bot {
   #sleepBrain() { this.#brain?.terminate(); this.#brain = null; this.#answer(null); }
   #answer(plan) { this.#waiting?.resolve(plan); this.#waiting = null; }
 
-  #askBrain(state, past, base) {
+  #askBrain(state, past, base, budget) {
     this.#wakeBrain();
-    const id = ++this.#request, mind = this.level.mind;
+    const id = ++this.#request, mind = { ...this.level.mind, time: Math.min(this.level.mind.time, budget) };
     return new Promise((resolve) => {
       this.#answer(null);
       this.#waiting = { id, resolve };
@@ -98,7 +101,7 @@ export class Bot {
       base.then((uci) => {
         this.#brain?.postMessage({ type: 'base', id, uci });
         // se o cérebro travar, o bot joga o lance normal em vez de deixar você esperando
-        setTimeout(() => { if (this.#waiting?.id === id) this.#answer(null); }, mind.time + 4000);
+        setTimeout(() => { if (this.#waiting?.id === id) this.#answer(null); }, mind.time + Math.min(4000, budget * 2));
       });
     });
   }

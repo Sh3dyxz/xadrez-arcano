@@ -60,25 +60,48 @@
     <footer class="credits">Motor: Stockfish 19 (GPLv3) · Peças: cburnett (CC BY-SA 3.0)</footer>
   </section>
 
-  <!-- ===================== ESCOLHA DE PARTIDA ===================== -->
+  <!-- ===================== NOVA PARTIDA, PASSO 1: ADVERSÁRIO ===================== -->
   <section class="screen" id="screen-setup" data-screen="setup">
     <header class="screen__head">
-      <button class="back-btn" data-goto="menu" aria-label="Voltar">←</button>
+      <button class="back-btn" data-back aria-label="Voltar">←</button>
       <div>
         <p class="eyebrow">Nova partida</p>
         <h2 class="screen__title">Escolha seu oponente</h2>
       </div>
-      <div class="mode">
-        <div class="segmented" id="mode-picker" role="radiogroup" aria-label="Modo de jogo">
-          <button data-mode="classic" role="radio">Clássico</button>
-          <button data-mode="chaos" role="radio"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12c0-1.7 2.6-1.7 2.9.3.4 2.6-2.4 4.4-5 3.6-3.4-1-4.4-5-2.5-7.9C9.7 4.6 14.7 4.2 17.7 6.9c3.7 3.4 3.3 9.3-.3 12.6"/></svg> Chaos</button>
-        </div>
-        <p class="mode__note"><span id="mode-note"></span> <button class="link-btn" id="btn-effects">ver efeitos</button></p>
+    </header>
+    <div class="levels" id="levels" role="radiogroup" aria-label="Dificuldade"></div>
+  </section>
+
+  <!-- ===================== NOVA PARTIDA, PASSO 2: MODO E TEMPO ===================== -->
+  <section class="screen" id="screen-match" data-screen="match">
+    <header class="screen__head">
+      <button class="back-btn" data-back aria-label="Voltar">←</button>
+      <div>
+        <p class="eyebrow" id="match-rival"></p>
+        <h2 class="screen__title">Modo e tempo</h2>
       </div>
     </header>
 
-    <div class="levels" id="levels" role="radiogroup" aria-label="Dificuldade"></div>
-    <p class="level-note" id="level-note"></p>
+    <div class="choices">
+      <section>
+        <p class="eyebrow">Modo de jogo <button class="link-btn" id="btn-effects">ver efeitos do Chaos</button></p>
+        <div class="choices__row" id="mode-picker" role="radiogroup" aria-label="Modo de jogo">
+          <button class="choice" data-mode="classic" role="radio">
+            <strong><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8l4 4 4-7 4 7 4-4-2 11H6z"/></svg> Clássico</strong>
+            <small>Com os poderes que cada lado trouxer.</small>
+          </button>
+          <button class="choice" data-mode="chaos" role="radio">
+            <strong><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12c0-1.7 2.6-1.7 2.9.3.4 2.6-2.4 4.4-5 3.6-3.4-1-4.4-5-2.5-7.9C9.7 4.6 14.7 4.2 17.7 6.9c3.7 3.4 3.3 9.3-.3 12.6"/></svg> Chaos</strong>
+            <small>Sem poderes. A cada turno, a sorte dá um efeito a uma peça.</small>
+          </button>
+        </div>
+      </section>
+      <section>
+        <p class="eyebrow">Tempo do relógio</p>
+        <div class="choices__row" id="time-picker" role="radiogroup" aria-label="Tempo do relógio"></div>
+        <p class="choices__note" id="time-note"></p>
+      </section>
+    </div>
 
     <div class="setup-bottom">
       <div class="setup-blocks">
@@ -109,7 +132,7 @@
   <!-- ===================== INVENTÁRIO ===================== -->
   <section class="screen" id="screen-inventory" data-screen="inventory">
     <header class="screen__head">
-      <button class="back-btn" data-goto="menu" aria-label="Voltar">←</button>
+      <button class="back-btn" data-back aria-label="Voltar">←</button>
       <div>
         <p class="eyebrow">Inventário</p>
         <h2 class="screen__title">Seus poderes</h2>
@@ -175,6 +198,7 @@
           <div class="foe-powers" id="bot-powers" aria-label="Poderes do bot"></div>
           <div class="thinking" id="thinking"><i></i><i></i><i></i></div>
           <div class="captured" id="captured-top"></div>
+          <div class="clock" id="clock-top" role="timer" aria-label="Tempo do bot" hidden></div>
         </div>
 
         <div class="board-wrap">
@@ -194,6 +218,7 @@
           </div>
           <p class="status status--mini"></p>
           <div class="captured" id="captured-bottom"></div>
+          <div class="clock" id="clock-bottom" role="timer" aria-label="Seu tempo" hidden></div>
         </div>
       </div>
 

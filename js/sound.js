@@ -46,6 +46,8 @@ export const sfx = {
   start()   { if (soundOn) [392, 523, 659].forEach((f, i) => tone(f, i * 0.08, 0.5, 0.07, 'triangle')); },
   win()     { if (soundOn) [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.11, 0.8, 0.08, 'triangle')); },
   lose()    { if (soundOn) [392, 330, 262].forEach((f, i) => tone(f, i * 0.16, 0.8, 0.07, 'sine')); },
+  /** Seu tempo está acabando. */
+  low()     { if (soundOn) [0, 0.16].forEach((t) => tone(740, t, 0.14, 0.09, 'triangle')); },
   power()   { if (soundOn) { tone(660, 0, 0.3, 0.06, 'sine'); tone(990, 0.06, 0.4, 0.05, 'sine'); } },
   /** Modo Chaos, logo depois do som do lance: sobe quando a peça ganhou algo bom e desce quando foi algo ruim. */
   luck(good) { if (soundOn) (good ? [784, 1175] : [415, 294]).forEach((f, i) => tone(f, 0.16 + i * 0.08, 0.28, 0.04, 'triangle')); },
