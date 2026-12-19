@@ -14,9 +14,9 @@ const toggle = (map, key, color) => {
 export const pieceUrl = (color, type) => `assets/pieces/${color}${type.toUpperCase()}.svg`;
 
 // ---------- efeitos dos poderes no tabuleiro ----------
-/** Contadores no canto da casa. left: quantos turnos o efeito ainda dura; yours: se esses turnos são seus ou do bot. */
+/** Contadores no canto da casa. left: quantos turnos o efeito ainda dura; yours: se esses turnos são seus ou do adversário. */
 const badges = (effects) => `<span class="fx-badges">${effects.filter((f) => f.left).map(({ kind, left, yours }) => {
-  const turns = left === 1 ? `1 turno ${yours ? 'seu' : 'do bot'}` : `${left} turnos ${yours ? 'seus' : 'do bot'}`;
+  const turns = left === 1 ? `1 turno ${yours ? 'seu' : 'do adversário'}` : `${left} turnos ${yours ? 'seus' : 'do adversário'}`;
   return `<b class="fx-badge fx-badge--${kind}" title="${getEffect(kind).name}: ${turns}">${left}</b>`;
 }).join('')}</span>`;
 const art = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
@@ -119,14 +119,30 @@ export class Board {
       el.offsetWidth; // força o reflow para não animar a virada
       el.style.transition = '';
     }
+    for (const el of this.piecesEl.querySelectorAll('.pulse, .float')) this.#stick(el, el.dataset.sq);
     this.#paintMarks();
     this.#drawArrows();
+  }
+
+  /**
+   * O tabuleiro gira como uma placa, na partida local. halfway: troca o lado (setOrientation) e o que mais mudar
+   * enquanto ele está de perfil e ninguém vê.
+   */
+  async turn(halfway) {
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const spin = (from, to, easing) => calm ? null : Promise.race([
+      this.el.parentElement.animate([from, to].map((deg) => ({ transform: `perspective(1600px) rotateX(${deg}deg)` })), { duration: 190, easing }).finished.catch(() => {}),
+      new Promise((r) => setTimeout(r, 260)), // com a página escondida a animação não anda
+    ]);
+    await spin(0, 90, 'ease-in');
+    halfway();
+    await spin(-90, 0, 'ease-out');
   }
 
   // ---------- peças ----------
   /**
    * position: [{ id, square, type, color, fx: [{ kind, left, yours }] }]
-   * things:   [{ kind: 'wall' ou 'portal', square, left, yours }]
+   * things:   [{ kind: 'wall' ou 'portal', square, left, yours, foe }]  foe: é um portal do adversário
    * Cada peça tem um id fixo: o elemento dela desliza até a casa nova, peças que
    * sumiram somem com fade e peças novas aparecem.
    */
@@ -162,6 +178,7 @@ export class Board {
       const { kind, square } = thing, key = `${kind} ${square}`;
       const el = oldThings.get(key) ?? this.#spawn(kind, square);
       oldThings.delete(key);
+      el.classList.toggle('is-foe', !!thing.foe);
       el.innerHTML = (kind === 'wall' ? WALL_SVG : '<i></i>') + badges([thing]);
       this.thingEls.set(key, el);
     }
@@ -186,20 +203,44 @@ export class Board {
     for (const sq of squares) {
       const el = document.createElement('div');
       el.className = `pulse ${look && `pulse--${look}`}`;
-      this.#place(el, sq);
+      this.#stick(el, sq);
       this.piecesEl.appendChild(el);
       setTimeout(() => el.remove(), 1900);
     }
   }
 
+  /** O rei desta casa tomba: a partida acabou para ele. Fica caído até o tabuleiro ser desenhado de novo. */
+  topple(sq) {
+    const el = this.pieceEls.get(sq);
+    if (!el || el.style.transform.includes('rotate')) return;
+    el.style.transition = 'transform .5s cubic-bezier(.6, 0, .9, .6)';
+    el.style.transform += ' translate(6%, 14%) rotate(82deg)';
+    setTimeout(() => { el.style.transition = ''; }, 520);
+  }
+
+  /** As peças caem nas casas delas, no começo da partida. */
+  enter() {
+    this.el.classList.add('is-entering');
+    setTimeout(() => this.el.classList.remove('is-entering'), 700);
+  }
+
   /** Um nome que sobe da casa e some, para você ver o que a peça recebeu. look: 'good' ou 'bad'. */
   float(sq, text, look) {
-    const el = document.createElement('div'), [c] = this.#colRow(sq);
-    el.className = `float float--${look} ${c < 2 ? 'float--left' : c > 5 ? 'float--right' : ''}`; // nas pontas, sem sair do tabuleiro
+    const el = document.createElement('div');
+    el.className = `float float--${look}`;
     el.innerHTML = `<b>${text}</b>`;
-    this.#place(el, sq);
+    this.#stick(el, sq);
     this.piecesEl.appendChild(el);
     setTimeout(() => el.remove(), 2400);
+  }
+
+  /** Prende à casa um aviso passageiro, para ele ir junto se o tabuleiro virar. Nas pontas, o nome não sai do tabuleiro. */
+  #stick(el, sq) {
+    const [c] = this.#colRow(sq), named = el.matches('.float');
+    el.dataset.sq = sq;
+    el.classList.toggle('float--left', named && c < 2);
+    el.classList.toggle('float--right', named && c > 5);
+    this.#place(el, sq);
   }
 
   /** Modo "escolher alvo de um poder". valid/chosen: Sets de casas; null sai do modo. */

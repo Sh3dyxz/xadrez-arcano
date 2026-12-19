@@ -1,0 +1,325 @@
+/* =========================================================
+   CENAS: tela de batalha, cartas do Draft, anúncios de poder
+   e fim de partida. O resto do visual fica em style.css.
+
+   A mesma linguagem em todas: a diagonal que separa os dois
+   lados e o losango, que é uma casa do tabuleiro de pé.
+   ========================================================= */
+
+/* ---------------- Tela de batalha ---------------- */
+.duel {
+  --hit: .4s;        /* quando os dois lados se encontram */
+  --a: 58%; --b: 42%; /* por onde passa a diagonal: em cima e embaixo */
+  --tile: clamp(64px, 9vmax, 130px);
+  position: fixed; inset: 0; z-index: 45; overflow: hidden; cursor: pointer;
+}
+.duel[hidden] { display: none; }
+.duel__stage { position: absolute; inset: 0; animation: quake .34s linear var(--hit); }
+@keyframes quake { 15% { transform: translate(7px, -5px); } 35% { transform: translate(-6px, 4px); } 55% { transform: translate(4px, 3px); } 78% { transform: translate(-2px, -1px); } }
+
+/* o mesmo tabuleiro atravessa os dois lados: claro de um, noite do outro */
+.duel__half { position: absolute; inset: -8px; }
+.duel__half::before { content: ""; position: absolute; inset: 0; background: conic-gradient(var(--check) 25%, transparent 0 50%, var(--check) 0 75%, transparent 0) 0 0 / calc(var(--tile) * 2) calc(var(--tile) * 2); }
+.duel__half::after { content: ""; position: absolute; inset: 0; background: radial-gradient(60vmax 60vmax at var(--lx) var(--ly), var(--shine), transparent 70%); }
+.duel__half.is-w { --check: color-mix(in srgb, var(--sq-dark) 30%, transparent); --shine: rgba(255,255,255,.6); --name: #1d1710; --note: #54452e; background: var(--sq-light); }
+.duel__half.is-b { --check: rgba(210,172,104,.08); --shine: rgba(210,172,104,.2); --name: var(--ivory); --note: #b9a47e; background: #0d0e13; }
+.duel__half.is-b.is-max { --check: rgba(155,140,255,.11); --shine: rgba(155,140,255,.34); --note: var(--arcane-hi); }
+.duel__half.is-w.is-max { --shine: rgba(190,175,255,.75); }
+.duel__half--you { --lx: 20%; --ly: 42%; clip-path: polygon(0 0, var(--a) 0, var(--b) 100%, 0 100%); animation: from-left var(--hit) cubic-bezier(.55, 0, .9, .5) backwards; }
+.duel__half--foe { --lx: 80%; --ly: 42%; clip-path: polygon(var(--a) 0, 100% 0, 100% 100%, var(--b) 100%); animation: from-right var(--hit) cubic-bezier(.55, 0, .9, .5) backwards; }
+@keyframes from-left { from { transform: translateX(-60%); } }
+@keyframes from-right { from { transform: translateX(60%); } }
+.duel__seam { position: absolute; inset: 0; filter: drop-shadow(0 0 10px rgba(240,213,156,.8)); animation: fade .1s linear var(--hit) backwards; }
+.duel__seam::before { content: ""; position: absolute; inset: -8px; background: linear-gradient(var(--gold-hi), var(--gold)); clip-path: polygon(calc(var(--a) - 2px) 0, calc(var(--a) + 2px) 0, calc(var(--b) + 2px) 100%, calc(var(--b) - 2px) 100%); }
+.duel__flash { position: absolute; inset: 0; background: radial-gradient(closest-side, #fff6df, rgba(240,213,156,.5) 40%, transparent); opacity: 0; animation: flash .45s ease-out var(--hit); pointer-events: none; }
+@keyframes flash { from { opacity: .95; } }
+
+.duel__vs {
+  position: absolute; left: 50%; top: 50%; width: clamp(84px, 11vmin, 128px); aspect-ratio: 1; margin: calc(clamp(84px, 11vmin, 128px) / -2); display: grid; place-items: center;
+  animation: stamp .3s cubic-bezier(.2, .9, .3, 1.2) var(--hit) backwards;
+}
+.duel__vs::before { content: ""; position: absolute; inset: 0; rotate: 45deg; background: #12131a; border: 2px solid var(--gold); box-shadow: 0 0 0 7px #12131a, 0 0 0 8px var(--gold-lo), 0 18px 60px rgba(0,0,0,.55); }
+.duel__vs b { position: relative; font-family: var(--font-display); font-weight: 700; font-size: clamp(30px, 4.4vmin, 50px); letter-spacing: .02em; color: var(--gold-hi); }
+@keyframes stamp { from { opacity: 0; transform: scale(2.6); } }
+
+.fighter { --p: min(38vh, 24vw, 380px); position: absolute; z-index: 1; top: calc(47% - var(--p)); width: min(36vw, 560px); display: flex; flex-direction: column; gap: 14px; }
+.duel__half--you .fighter { left: clamp(28px, 6vw, 120px); }
+.duel__half--foe .fighter { right: clamp(28px, 6vw, 120px); align-items: flex-end; text-align: right; }
+.fighter__piece { width: var(--p); animation: land .4s cubic-bezier(.2, .9, .3, 1.15) calc(var(--hit) + .04s) backwards; filter: drop-shadow(0 22px 18px rgba(0,0,0,.35)); }
+.is-b .fighter__piece { filter: drop-shadow(0 0 1.5px rgba(239,230,211,.85)) drop-shadow(0 0 1.5px rgba(239,230,211,.5)) drop-shadow(0 22px 22px rgba(0,0,0,.6)); }
+@keyframes land { from { opacity: 0; transform: translateY(-40px) scale(1.12); } }
+.fighter__id { animation: fade .3s linear calc(var(--hit) + .14s) backwards; }
+.fighter__id h2 { font-family: var(--font-display); font-weight: 700; line-height: 1.1; font-size: min(clamp(26px, 4.4vw, 62px), calc(34vw / (var(--n) * .7))); color: var(--name); overflow-wrap: anywhere; }
+.fighter__id p { margin-top: 4px; font-size: 15px; font-weight: 600; color: var(--note); }
+.fighter__arms { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; }
+.duel__half--foe .fighter__arms { justify-content: flex-end; }
+.fighter__arms li { display: flex; align-items: center; gap: 9px; padding: 4px 14px 4px 4px; border-radius: 12px; font-size: 14px; font-weight: 600; color: var(--ivory); background: #15161d; box-shadow: 0 0 0 1px color-mix(in srgb, var(--c, #999) 55%, transparent); animation: land .32s cubic-bezier(.2, .9, .3, 1.2) calc(var(--hit) + .3s + var(--i, 0) * 70ms) backwards; }
+.fighter__arms .p-icon { width: 34px; height: 34px; border-radius: 9px; }
+.fighter__arms .duel__plain, .fighter__arms .duel__deck, .fighter__arms .duel__swirl { padding: 0; background: none; box-shadow: none; }
+.fighter__arms .duel__plain { align-self: center; font-weight: 500; font-size: 15px; color: var(--note); }
+.fighter__arms .duel__deck { gap: 0; margin-right: 4px; }
+.duel__deck .card-back { width: 34px; height: 48px; margin-right: -10px; border-radius: 5px; rotate: calc(var(--r) * 9deg); translate: 0 calc(var(--r) * var(--r) * 3px); }
+.duel__deck .card-back:nth-child(1) { --r: -1; } .duel__deck .card-back:nth-child(2) { --r: 0; } .duel__deck .card-back:nth-child(3) { --r: 1; margin-right: 8px; }
+.duel__swirl .ico { width: 40px; height: 40px; color: #c04aa8; }
+.is-b .duel__swirl .ico { color: var(--chaos); }
+
+.duel__foot { position: absolute; left: 50%; bottom: calc(28px + var(--safe-b)); transform: translateX(-50%); display: flex; align-items: center; gap: 18px; padding: 8px 8px 8px 22px; border-radius: 14px; background: #12131a; box-shadow: 0 0 0 1px var(--gold-lo), 0 16px 40px rgba(0,0,0,.45); white-space: nowrap; animation: fade .3s linear calc(var(--hit) + .4s) backwards; }
+.duel__foot span { font-size: 14px; font-weight: 600; color: var(--text); }
+#duel-go { position: relative; overflow: hidden; padding: 11px 22px; border-radius: 9px; font-weight: 700; font-size: 14px; color: #1b1408; background: var(--gold-lo); }
+#duel-go::before { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, var(--gold-hi), var(--gold)); transform-origin: 0 50%; animation: fill var(--hold) linear backwards; } /* quando enche, a partida começa sozinha */
+@keyframes fill { from { transform: scaleX(0); } }
+#duel-go b { position: relative; font-weight: inherit; }
+
+/* a saída: os lados se abrem e o tabuleiro está lá atrás */
+.duel.is-over { pointer-events: none; }
+.duel.is-over .duel__half--you { animation: to-left .42s cubic-bezier(.6, 0, .9, .4) both; }
+.duel.is-over .duel__half--foe { animation: to-right .42s cubic-bezier(.6, 0, .9, .4) both; }
+.duel.is-over :is(.duel__seam, .duel__foot) { animation: none; opacity: 0; }
+.duel.is-over .duel__vs { animation: vs-out .3s ease-in both; }
+@keyframes to-left { to { transform: translateX(-60%); } }
+@keyframes to-right { to { transform: translateX(60%); } }
+@keyframes vs-out { to { opacity: 0; transform: scale(1.9); } }
+
+/* Em pé: o bot em cima e você embaixo, como no tabuleiro */
+@media (orientation: portrait) {
+  .duel { --a: 55%; --b: 45%; }
+  .duel__half--foe { --lx: 75%; --ly: 18%; clip-path: polygon(0 0, 100% 0, 100% var(--b), 0 var(--a)); animation-name: from-top; }
+  .duel__half--you { --lx: 25%; --ly: 82%; clip-path: polygon(0 var(--a), 100% var(--b), 100% 100%, 0 100%); animation-name: from-bottom; }
+  @keyframes from-top { from { transform: translateY(-60%); } }
+  @keyframes from-bottom { from { transform: translateY(60%); } }
+  .duel.is-over .duel__half--foe { animation-name: to-top; }
+  .duel.is-over .duel__half--you { animation-name: to-bottom; }
+  @keyframes to-top { to { transform: translateY(-60%); } }
+  @keyframes to-bottom { to { transform: translateY(60%); } }
+  .duel__seam::before { clip-path: polygon(0 calc(var(--a) - 2px), 100% calc(var(--b) - 2px), 100% calc(var(--b) + 2px), 0 calc(var(--a) + 2px)); }
+  .duel__vs { width: clamp(58px, 17vw, 110px); margin: calc(clamp(58px, 17vw, 110px) / -2); }
+  .duel__vs::before { box-shadow: 0 0 0 5px #12131a, 0 0 0 6px var(--gold-lo), 0 12px 40px rgba(0,0,0,.5); }
+  .duel__vs b { font-size: clamp(22px, 6vw, 42px); }
+  .fighter { --p: min(34vw, 19vh, 220px); display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px 14px; width: auto; }
+  .duel__half .fighter { left: calc(24px + var(--safe-l)); right: calc(24px + var(--safe-r)); }
+  .duel__half--foe .fighter { top: calc(26px + var(--safe-t)); bottom: auto; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .duel__half--you .fighter { top: auto; bottom: calc(110px + var(--safe-b)); }
+  .duel__half--foe .fighter__piece { grid-area: 1 / 2; }
+  .duel__half--foe .fighter__id { grid-area: 1 / 1; }
+  .duel__foot { bottom: calc(18px + var(--safe-b)); }
+  .fighter__id h2 { font-size: min(clamp(24px, 7vw, 54px), calc((100vw - 78px - min(34vw, 19vh, 220px)) / (var(--n) * .74))); }
+  .fighter__id p { font-size: 14px; }
+  .fighter__arms { grid-column: 1 / -1; gap: 6px; }
+  .fighter__arms li { gap: 7px; padding: 3px 10px 3px 3px; border-radius: 10px; font-size: 12.5px; }
+  .fighter__arms .p-icon { width: 28px; height: 28px; border-radius: 8px; }
+}
+/* Celular deitado */
+@media (orientation: landscape) and (max-height: 560px) {
+  .fighter { --p: min(28vh, 12vw); display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px 12px; top: calc(16px + var(--safe-t)); width: 38vw; }
+  .duel__half--you .fighter { left: calc(22px + var(--safe-l)); }
+  .duel__half--foe .fighter { right: calc(22px + var(--safe-r)); grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .duel__half--foe .fighter__piece { grid-area: 1 / 2; }
+  .duel__half--foe .fighter__id { grid-area: 1 / 1; }
+  .duel__vs { width: 66px; margin: -33px; }
+  .duel__vs::before { box-shadow: 0 0 0 5px #12131a, 0 0 0 6px var(--gold-lo); }
+  .duel__vs b { font-size: 25px; }
+  .fighter__id h2 { font-size: min(28px, calc(24vw / (var(--n) * .72))); }
+  .fighter__id p { font-size: 12.5px; }
+  .fighter__arms { grid-column: 1 / -1; gap: 5px; }
+  .fighter__arms li { gap: 6px; padding: 2px 9px 2px 2px; border-radius: 9px; font-size: 12px; }
+  .fighter__arms .p-icon { width: 25px; height: 25px; border-radius: 7px; }
+  .fighter__arms .duel__plain { font-size: 13px; }
+  .duel__foot { bottom: calc(10px + var(--safe-b)); gap: 14px; padding: 5px 5px 5px 16px; }
+}
+
+/* depois que a tela se abre, as peças caem nas casas delas */
+.board.is-entering .piece { animation: drop .42s cubic-bezier(.3, 0, .4, 1.3) backwards; }
+.board.is-entering .piece:nth-child(3n + 1) { animation-delay: .06s; }
+.board.is-entering .piece:nth-child(3n + 2) { animation-delay: .12s; }
+@keyframes drop { from { opacity: 0; translate: 0 -90%; } }
+
+/* ---------------- Verso das cartas ---------------- */
+.card-back {
+  position: relative; display: block; border: 1px solid var(--gold); overflow: hidden;
+  background: conic-gradient(from 45deg, #54462c 25%, #14161f 0 50%, #54462c 0 75%, #14161f 0) center / var(--bt, 11px) var(--bt, 11px);
+  box-shadow: inset 0 0 0 var(--bi, 2px) #14161f, 0 3px 8px rgba(0,0,0,.4);
+}
+.card-back::after { content: ""; position: absolute; left: 50%; top: 50%; width: 44%; aspect-ratio: 1; translate: -50% -50%; rotate: 45deg; background: #14161f; box-shadow: inset 0 0 0 1.5px var(--gold); }
+
+/* ---------------- Cartas do Draft ---------------- */
+.draft {
+  position: fixed; inset: 0; z-index: 32; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: clamp(16px, 3.4vh, 34px);
+  padding: calc(16px + var(--safe-t)) calc(16px + var(--safe-r)) calc(16px + var(--safe-b)) calc(16px + var(--safe-l));
+  background: radial-gradient(90vmax 60vmax at 50% 100%, rgba(40,110,135,.5), transparent 70%), rgba(7,9,13,.9);
+  perspective: 1400px; overflow: hidden auto; animation: fade .2s linear;
+}
+.draft[hidden] { display: none; }
+.draft:is(.is-dealing, .is-leaving) { overflow: hidden; }
+.draft__head { text-align: center; }
+.draft__head h3 { font-family: var(--font-display); font-weight: 600; font-size: clamp(22px, 3.6vw, 40px); letter-spacing: .02em; color: var(--ivory); }
+.draft__head p { margin-top: 4px; font-size: 14.5px; color: #a9b9c1; }
+.draft__cards { display: flex; justify-content: center; gap: clamp(14px, 2.2vw, 30px); width: 100%; }
+.draft__foot { display: flex; align-items: center; gap: 14px; }
+.draft__foot .ghost-btn { padding-inline: 22px; background: rgba(10,12,17,.7); }
+
+.draft-card { width: min(290px, 27vw); text-align: center; transition: transform .22s var(--ease); }
+.draft-card__turn { position: relative; display: grid; height: 100%; transform-style: preserve-3d; }
+.draft-card__face, .draft-card__back { grid-area: 1 / 1; border-radius: 18px; -webkit-backface-visibility: hidden; backface-visibility: hidden; }
+.draft-card__back { transform: rotateY(180deg); --bt: 46px; --bi: 8px; border-width: 2px; }
+.draft-card__face {
+  display: flex; flex-direction: column; align-items: center; gap: 10px; min-height: min(420px, 58vh); padding: 0 22px 24px; overflow: hidden;
+  border: 2px solid color-mix(in srgb, var(--c) 70%, #20232c);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--c) 26%, #12141b), #12141b 62%);
+  box-shadow: 0 30px 60px -20px #000, inset 0 0 0 5px rgba(8,9,13,.55);
+  transition: box-shadow .22s, border-color .22s;
+}
+/* o losango: uma casa do tabuleiro de pé, com o poder dentro */
+.gem { position: relative; display: grid; place-items: center; width: 106px; aspect-ratio: 1; margin: 42px 0 24px; color: color-mix(in srgb, var(--c) 45%, white); }
+.gem::before { content: ""; position: absolute; inset: 0; rotate: 45deg; background: color-mix(in srgb, var(--c) 24%, #0c0e14); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 75%, transparent), 0 0 0 8px rgba(8,9,13,.5), 0 0 44px -4px color-mix(in srgb, var(--c) 60%, transparent); }
+.gem svg { position: relative; width: 58%; height: 58%; }
+.draft-card__name { font-family: var(--font-display); font-weight: 700; font-size: clamp(18px, 1.7vw, 23px); line-height: 1.15; color: var(--ivory); }
+.draft-card .turn-tag { font-size: 13px; }
+.draft-card small { font-size: 14.5px; line-height: 1.5; color: var(--text); text-wrap: pretty; }
+.draft-card:focus-visible { outline: none; }
+.draft-card:focus-visible .draft-card__face { outline: 3px solid var(--gold-hi); outline-offset: 4px; }
+@media (hover: hover) {
+  .draft-card:hover { transform: translateY(-12px); }
+  .draft-card:hover .draft-card__face { border-color: var(--c); box-shadow: 0 40px 70px -18px #000, 0 0 60px -10px color-mix(in srgb, var(--c) 70%, transparent), inset 0 0 0 5px rgba(8,9,13,.55); }
+}
+/* as três saltam de baixo, viradas, e se revelam no ar */
+.draft.is-dealing .draft-card { animation: leap .62s backwards calc(var(--i) * 85ms); }
+.draft.is-dealing .draft-card__turn { animation: reveal .42s ease-in-out backwards calc(var(--i) * 85ms + .14s); }
+@keyframes leap {
+  from { transform: translate(calc((1 - var(--i)) * 80%), 95vh) rotate(calc((var(--i) - 1) * 24deg)) scale(.55); animation-timing-function: cubic-bezier(.15, .7, .35, 1); }
+  62% { transform: translateY(-34px) rotate(calc((var(--i) - 1) * -3deg)) scale(1.04); animation-timing-function: ease-in; }
+  84% { transform: translateY(5px) scale(.99); }
+}
+@keyframes reveal { from { transform: rotateY(180deg); } }
+.draft.is-leaving { pointer-events: none; animation: dim .5s linear both; }
+.draft.is-leaving :is(.draft__head, .draft__foot) { opacity: 0; transition: opacity .15s; }
+.draft.is-leaving .draft-card:not(.is-picked) { transform: translateY(70vh) rotate(calc((var(--i) - 1) * 14deg)); opacity: 0; transition: transform .38s cubic-bezier(.5, 0, .9, .5), opacity .38s; }
+.draft-card.is-picked { z-index: 1; }
+.draft-card.is-picked .draft-card__face { border-color: var(--c); box-shadow: 0 0 90px -6px var(--c), inset 0 0 0 5px rgba(8,9,13,.55); }
+@keyframes dim { 40% { background-color: rgba(7,9,13,.6); } to { background: transparent; } }
+
+/* chamando de volta para as cartas, depois de olhar o tabuleiro */
+.power-slot--pick { width: 100%; border: 1px solid var(--draft); font-size: 13.5px; font-weight: 700; color: #06212a; background: var(--draft); }
+
+@media (max-height: 760px) and (min-width: 721px) {
+  .draft-card__face { min-height: 0; padding-bottom: 18px; gap: 7px; }
+  .gem { width: 84px; margin: 26px 0 16px; }
+}
+/* Em pé: três cartas largas, uma embaixo da outra */
+@media (max-width: 720px) and (orientation: portrait) {
+  .draft { gap: clamp(10px, 2vh, 20px); }
+  .draft__head p { font-size: 13.5px; }
+  .draft__cards { flex-direction: column; align-items: stretch; gap: 12px; max-width: 480px; }
+  .draft-card { width: 100%; }
+  .draft-card__face { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-content: center; justify-items: start; gap: 3px 18px; min-height: clamp(118px, 20vh, 176px); padding: 12px 18px 12px 22px; border-radius: 16px; text-align: left; background: linear-gradient(100deg, color-mix(in srgb, var(--c) 28%, #12141b), #12141b 58%); }
+  .draft-card__back { --bt: 34px; border-radius: 16px; }
+  .draft-card__back::after { width: 62px; }
+  .gem { grid-area: 1 / 1 / 4; align-self: center; justify-self: center; width: 54px; margin: 0; }
+  .gem::before { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--c) 75%, transparent), 0 0 0 5px rgba(8,9,13,.5), 0 0 30px -4px color-mix(in srgb, var(--c) 60%, transparent); }
+  .draft-card__name { font-size: 18px; }
+  .draft-card .turn-tag { font-size: 12px; }
+  .draft-card small { font-size: 13px; line-height: 1.4; }
+  @keyframes leap {
+    from { transform: translateY(105vh) rotate(calc((var(--i) - 1) * 16deg)) scale(.7); animation-timing-function: cubic-bezier(.15, .7, .35, 1); }
+    62% { transform: translateY(-18px) rotate(calc((var(--i) - 1) * -1.5deg)) scale(1.02); animation-timing-function: ease-in; }
+    84% { transform: translateY(3px); }
+  }
+}
+@media (max-width: 720px) and (max-height: 680px) and (orientation: portrait) {
+  .draft { gap: 8px; padding-block: calc(8px + var(--safe-t)) calc(8px + var(--safe-b)); }
+  .draft__head h3 { font-size: 20px; }
+  .draft__head p { margin: 0; font-size: 12.5px; }
+  .draft__cards { gap: 8px; }
+  .draft-card__face { grid-template-columns: 70px minmax(0, 1fr); gap: 1px 14px; min-height: 108px; padding: 8px 12px 8px 14px; }
+  .gem { width: 44px; }
+  .draft-card__name { font-size: 16px; }
+  .draft-card small { font-size: 12px; line-height: 1.35; }
+  .draft__foot .ghost-btn { padding-block: 9px; }
+}
+/* Celular deitado */
+@media (max-height: 560px) and (orientation: landscape) {
+  .draft { gap: 10px; }
+  .draft__head { display: flex; align-items: baseline; gap: 14px; }
+  .draft__head h3 { font-size: 20px; white-space: nowrap; }
+  .draft__head p { margin: 0; font-size: 12.5px; }
+  .draft__cards { gap: 12px; }
+  .draft-card { width: min(260px, 31vw); }
+  .draft-card__face { gap: 3px; padding: 0 12px 10px; border-radius: 14px; }
+  .draft-card__back { border-radius: 14px; }
+  .gem { width: 36px; margin: 15px 0 11px; }
+  .gem::before { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--c) 75%, transparent), 0 0 0 4px rgba(8,9,13,.5); }
+  .draft-card__name { font-size: 15px; }
+  .draft-card .turn-tag { font-size: 11px; }
+  .draft-card small { font-size: 12px; line-height: 1.35; }
+}
+
+/* Telas minúsculas */
+@media (max-height: 600px) and (max-width: 720px) and (orientation: portrait) {
+  .draft { gap: 6px; padding-block: 6px; }
+  .draft__cards { gap: 6px; }
+  .draft-card__face { grid-template-columns: 58px minmax(0, 1fr); gap: 1px 10px; min-height: 96px; padding: 6px 10px; }
+  .gem { width: 36px; }
+  .draft-card__name { font-size: 15px; }
+  .draft-card .turn-tag { font-size: 11px; }
+  .draft-card small { font-size: 11.5px; line-height: 1.3; }
+}
+@media (max-height: 340px) and (orientation: landscape) {
+  .draft { gap: 6px; padding-block: 6px; }
+  .draft__cards { gap: 8px; }
+  .draft-card__face { gap: 1px; padding: 0 9px 7px; }
+  .gem { width: 22px; margin: 11px 0 7px; }
+  .draft-card__name { font-size: 13px; }
+  .draft-card small { font-size: 11px; line-height: 1.27; }
+  .draft__foot .ghost-btn { padding-block: 7px; }
+}
+
+/* ---------------- Anúncio de poder ---------------- */
+/* faixa inclinada na borda do tabuleiro: a do bot entra pela direita, em cima; a sua, pela esquerda, embaixo */
+.power-call {
+  position: absolute; left: 50%; z-index: 20; display: flex; align-items: center; gap: 14px; white-space: nowrap; padding: 9px 40px 9px 30px; pointer-events: none;
+  filter: drop-shadow(0 14px 22px rgba(0,0,0,.6)); opacity: 0; transform: translate(calc(-50% + var(--in)), -50%); transition: opacity .18s, transform .18s ease-in;
+}
+.power-call--foe { top: 0; --in: 34%; }
+.power-call--you { top: 100%; --in: -34%; }
+.power-call.on { opacity: 1; transform: translate(-50%, -50%); transition: opacity .12s, transform .34s cubic-bezier(.15, .8, .3, 1.15); }
+.power-call::before, .power-call::after { content: ""; position: absolute; inset: 0; z-index: -2; background: var(--c); clip-path: polygon(22px 0, 100% 0, calc(100% - 22px) 100%, 0 100%); }
+.power-call::after { inset: 2px 3px; z-index: -1; background: linear-gradient(100deg, color-mix(in srgb, var(--c) 34%, #14151c), #14151c 55%); clip-path: polygon(21px 0, 100% 0, calc(100% - 21px) 100%, 0 100%); }
+.power-call .p-icon { width: 44px; height: 44px; border: 0; background: none; }
+.power-call .p-icon svg { width: 80%; height: 80%; }
+.power-call span { font-size: 12.5px; color: #b8b2a4; }
+.power-call strong { display: block; font-family: var(--font-display); font-size: 21px; line-height: 1.2; color: var(--ivory); }
+
+/* ---------------- Fim de partida ---------------- */
+/* os dois reis: quem venceu fica de pé, quem perdeu tomba */
+.result-crest { position: relative; display: flex; justify-content: center; align-items: flex-end; width: 190px; height: 92px; margin-bottom: 12px; }
+.result-crest::before { content: ""; position: absolute; inset: auto 0 0; height: 2px; background: linear-gradient(90deg, transparent, var(--gold), transparent); }
+.result-crest img { width: 84px; filter: drop-shadow(0 0 1px rgba(239,230,211,.9)); }
+.result-crest .is-fallen { width: 66px; margin-left: 2px; transform: translateY(4px) rotate(82deg); animation: topple .5s cubic-bezier(.6, 0, .9, .6) .35s backwards; }
+@keyframes topple { from { transform: none; } }
+#modal-result .result-title { animation: stamp .34s cubic-bezier(.2, .9, .3, 1.2) .12s backwards; }
+
+/* ---------------- Seu nome ---------------- */
+.name-input {
+  width: 190px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line-strong); background: rgba(0,0,0,.35);
+  font: 600 16px var(--font-ui); color: var(--ivory); -webkit-user-select: text; user-select: text;
+}
+.name-input:focus { outline: none; border-color: var(--gold); }
+.name-input::placeholder { color: #8d877a; font-weight: 500; }
+#form-name { display: flex; flex-direction: column; align-items: center; gap: 14px; width: 100%; }
+#form-name .name-input { width: 100%; text-align: center; }
+
+@media (max-width: 980px), (max-height: 560px) {
+  .power-call { gap: 8px; padding: 6px 32px 6px 22px; max-width: 98%; }
+  .power-call .p-icon { width: 34px; height: 34px; }
+  .power-call strong { font-size: 17px; }
+  .result-crest { width: 160px; height: 74px; }
+  .result-crest img { width: 68px; }
+  .result-crest .is-fallen { width: 54px; }
+}
+@media (max-height: 420px) { .result-crest { display: none; } }
+/* celular minúsculo deitado: os quatro botões numa linha só, para a partida caber sem rolar */
+@media (orientation: landscape) and (max-width: 600px) { .game__actions { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+/* celular deitado: o tabuleiro encosta nas bordas da tela, então a faixa entra inteira nele */
+@media (max-height: 560px) and (orientation: landscape) {
+  .power-call--foe { top: 30px; }
+  .power-call--you { top: calc(100% - 30px); }
+}

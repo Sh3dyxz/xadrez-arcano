@@ -184,7 +184,8 @@ const GENERATORS = {
   },
 
   portal(st) {
-    const open = empties(st, st.board.map((_, i) => i));
+    const taken = st.portals.flatMap((o) => o.squares); // uma casa só pode ter um portal, seja de quem for
+    const open = empties(st, st.board.map((_, i) => i)).filter((i) => !taken.includes(i));
     return open.flatMap((a) => open.filter((b) => b !== a).map((b) => ({
       path: [a, b], next: { ...st, portals: [...st.portals, { color: st.turn, squares: [a, b], until: st.turnNo + 7 }] },
     })));
@@ -296,7 +297,7 @@ export function powerStatus(st, color, id) {
   if (slot.used) return { ok: false, reason: st.draft ? 'Já usado. Espere a próxima escolha.' : 'Já usado nesta partida.' };
   if (lockedTurns(st, color)) return { ok: false, reason: `Os poderes são liberados no seu ${LOCKED_TURNS + 1}º turno.` };
   if (st.turn !== color) return { ok: false, reason: 'Espere a sua vez.' };
-  if (isBanned(st)) return { ok: false, reason: 'O bot usou Proibição: nenhum poder neste turno.' };
+  if (isBanned(st)) return { ok: false, reason: 'O adversário usou Proibição: nenhum poder neste turno.' };
   if (st.powerThisTurn) return { ok: false, reason: 'Só um poder por turno. Agora faça seu lance.' };
   if (!getPower(id).free && inCheck(st)) return { ok: false, reason: 'Em xeque, só poderes livres podem ser usados.' };
   const actions = powerActions(st, id);

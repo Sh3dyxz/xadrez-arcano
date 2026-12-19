@@ -90,6 +90,21 @@ export function fromFen(fen, powers = { w: [], b: [] }) {
 }
 export const newGame = (powers) => fromFen(START_FEN, powers);
 
+/**
+ * O gerador dos sorteios deste turno (Chaos e Draft). Sai da semente da partida (seed) e do número do turno: dois
+ * aparelhos com a mesma partida sorteiam a mesma coisa, e pedir de novo não muda o resultado. Sem semente, é ao acaso.
+ */
+export function rollsOf({ seed, turnNo }) {
+  if (seed == null) return Math.random;
+  let a = (seed ^ Math.imul(turnNo, 0x9e3779b9)) | 0;
+  return () => { // mulberry32
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), a | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 // ---------- ataques ----------
 export const isWall = (st, i) => st.walls.some((w) => w.sq === i);
 export const isEmpty = (st, i) => !st.board[i] && !isWall(st, i);

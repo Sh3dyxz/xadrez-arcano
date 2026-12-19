@@ -3,17 +3,19 @@ import { MATE } from './engine.js';
 import { Board, pieceUrl } from './board.js';
 import { LEVELS, getLevel } from './levels.js';
 import { POWERS, MAX_POINTS, getPower, totalCost } from './powers.js';
-import { powerActions, powerStatus, lockedTurns, LOCKED_TURNS } from './power-rules.js';
+import { powerStatus, lockedTurns, LOCKED_TURNS } from './power-rules.js';
 import { EFFECTS, getEffect, effectOf } from './effects.js';
-import { stir } from './chaos.js';
-import { deal, pick, turnsLeft, picksNext } from './draft.js';
+import { pick, turnsLeft, picksNext } from './draft.js';
+import { findPower, findMove, closeTurn } from './turns.js';
+import { CODE_LENGTH, newCode, cleanCode } from './rooms.js';
 import { Clock, TIMES, clockText, turnBudget } from './clock.js';
 import { pickBotKit } from './power-values.js';
 import {
-  newGame, legalMoves, play, toSan, toUci, inCheck, kingSq, gameResult, canStillMate, sqName, sqIdx, other, NO_EFFECTS, DRAFT_TURNS,
+  newGame, legalMoves, play, toSan, inCheck, kingSq, gameResult, canStillMate, sqName, sqIdx, other, DRAFT_TURNS,
 } from './rules.js';
 import { sfx, setSound } from './sound.js';
 import { load, store } from './store.js';
+import { duel, duelOpen, skipDuel, draftCard, flyCard, callOut, hushCalls } from './scenes.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -26,49 +28,70 @@ const smallScreen = matchMedia('(max-width: 980px), (max-height: 560px)'); // me
 // ======================================================
 const SAVE_KEY = 'xadrez-arcano:v1';
 const defaults = {
+  name: null, // como a pessoa se chama; null = ainda não perguntamos, '' = prefere sem nome
   level: 'clube',
   color: 'w',
   loadout: [], // ids dos poderes equipados
   botPowers: true, // o bot joga com 3 poderes?
   mode: 'classic', // ou 'chaos' (ver chaos.js) ou 'draft' (ver draft.js)
   minutes: 0, // tempo de cada lado no relógio; 0 = sem tempo (ver clock.js)
+  local: { mode: 'classic', minutes: 0, names: { w: null, b: '' }, kits: { w: [], b: [] } }, // a partida de dois no mesmo aparelho
   sound: true,
   hints: true,
   coords: true,
   theme: 'marfim',
 };
 const save = Object.assign({}, defaults, load(SAVE_KEY));
-save.loadout = [...new Set(save.loadout)].filter(getPower);
-while (totalCost(save.loadout) > MAX_POINTS) save.loadout.pop();
+/** Um conjunto guardado por uma versão antiga pode ter poderes que mudaram de preço ou não existem mais. */
+const tidyKit = (ids) => {
+  const kit = [...new Set(ids)].filter(getPower);
+  while (totalCost(kit) > MAX_POINTS) kit.pop();
+  return kit;
+};
+save.loadout = tidyKit(save.loadout);
+for (const c of ['w', 'b']) save.local.kits[c] = tidyKit(save.local.kits[c]);
 if (save.chaos) save.mode = 'chaos'; // versão antiga: só havia dois modos
 delete save.chaos;
 if (!TIMES.includes(save.minutes)) save.minutes = defaults.minutes;
 const persist = () => store(SAVE_KEY, save);
+const yourName = () => save.name || 'Você';
+const tidyName = (text) => text.trim().replace(/\s+/g, ' ').slice(0, 16);
+const setName = (text) => { save.name = tidyName(text); persist(); };
+store('xadrez-arcano:partida', null); // versões antigas guardavam a partida para continuar depois
 
 // ======================================================
 // Navegação entre telas
 // ======================================================
 /** Aonde o botão de voltar leva. O inventário também pode ser aberto no meio da escolha de partida. */
-const parent = { setup: 'menu', match: 'setup', inventory: 'menu', options: 'menu', game: 'menu' };
+const parent = { play: 'menu', setup: 'play', match: 'setup', local: 'play', online: 'play', room: 'online', inventory: 'menu', options: 'menu', game: 'menu' };
+/** O que cada tela precisa desenhar quando aparece. */
+const onShow = {
+  menu: () => renderMenu(), setup: () => renderLevels(), match: () => renderMatchSetup(),
+  local: () => openLocal(), online: () => openOnline(), room: () => renderRoom(), inventory: () => inventory.open(),
+};
 const currentScreen = () => $('.screen.is-active').dataset.screen;
 function show(name) {
   $('#toast').classList.remove('on'); // um aviso vale só para a tela em que apareceu
-  if (name === 'inventory') parent.inventory = currentScreen() === 'match' ? 'match' : 'menu';
+  if (name === 'inventory') parent.inventory = ['match', 'room'].includes(currentScreen()) ? currentScreen() : 'menu';
   $$('.screen').forEach((s) => s.classList.toggle('is-active', s.dataset.screen === name));
   document.body.classList.toggle('in-game', name === 'game');
   tint(name === 'game' ? modeOf(game.state) : 'classic');
-  if (name === 'menu') renderMenu();
-  if (name === 'setup') renderLevels();
-  if (name === 'match') renderMatchSetup();
-  if (name === 'inventory') focusPower(smallScreen.matches ? null : focusedPower);
+  onShow[name]?.();
   // fora do menu existe um passo a mais no histórico, para o botão "voltar" do celular
   if (name !== 'menu' && !history.state?.inside) setHistory('pushState', { inside: true });
   else if (name === 'menu' && history.state?.inside) { goingBack = true; history.back(); }
 }
+const icon = (d) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
 const MODES = {
-  classic: { name: 'Clássico', tag: '', rule: 'Com os poderes que cada lado trouxer.' },
-  chaos: { name: 'Chaos', tag: ' · Chaos', rule: 'Sem poderes. A cada turno, a sorte dá um efeito a uma peça.' },
-  draft: { name: 'Draft', tag: ' · Draft', rule: `A cada ${DRAFT_TURNS} lances, cada lado escolhe 1 de 3 poderes sorteados e tem ${DRAFT_TURNS} lances para usá-lo.` },
+  classic: { name: 'Clássico', tag: '', icon: icon('M4 8l4 4 4-7 4 7 4-4-2 11H6z'), rule: 'Com os poderes que cada lado trouxer.' },
+  chaos: {
+    name: 'Chaos', tag: ' · Chaos', rule: 'Sem poderes. A cada turno, a sorte dá um efeito a uma peça.',
+    icon: icon('M12 12c0-1.7 2.6-1.7 2.9.3.4 2.6-2.4 4.4-5 3.6-3.4-1-4.4-5-2.5-7.9C9.7 4.6 14.7 4.2 17.7 6.9c3.7 3.4 3.3 9.3-.3 12.6'),
+  },
+  draft: {
+    name: 'Draft', tag: ' · Draft', rule: `A cada ${DRAFT_TURNS} lances, cada lado escolhe 1 de 3 poderes sorteados e tem ${DRAFT_TURNS} lances para usá-lo.`,
+    short: `A cada ${DRAFT_TURNS} lances, cada lado escolhe 1 de 3 poderes sorteados.`, icon: icon('M8.5 5h7v14h-7zM5.5 7.5L2.5 8.5l2.5 9M18.5 7.5l3 1-2.5 9'),
+  },
 };
 const modeOf = (st) => (st.chaos ? 'chaos' : st.draft ? 'draft' : 'classic');
 /** As cores de cada modo, na escolha de partida e durante o jogo. */
@@ -81,21 +104,25 @@ function setHistory(how, state) {
 let goingBack = false; // fomos nós que pedimos para voltar, ao abrir o menu
 addEventListener('popstate', () => {
   const screen = currentScreen();
-  if (screen === 'menu' || history.state?.inside) goingBack = false;
-  else if (goingBack || board.interrupted || closeTop()) { goingBack = false; setHistory('pushState', { inside: true }); }
-  else {
-    if (screen === 'game') leaveMatch();
-    $('#modal-result').hidden = true;
-    show(parent[screen]);
-  }
+  if (screen === 'menu' || history.state?.inside) { goingBack = false; return; }
+  const playing = () => { if (screen !== 'game' || game.over) return false; quitMatch(); return true; }; // no meio da partida, pergunta antes
+  const stay = goingBack || board.interrupted || closeTop() || playing();
+  goingBack = false;
+  if (stay) { setHistory('pushState', { inside: true }); return; }
+  if (screen === 'game') leaveMatch();
+  $('#modal-result').hidden = true;
+  show(parent[screen]);
 });
 /** Fecha a pergunta, o painel ou a escolha de alvo que estiver aberta. Retorna se havia alguma. */
 function closeTop() {
-  if (!$('#modal-confirm').hidden) $('#confirm-no').click();
+  if (duelOpen()) skipDuel();
+  else if (!$('#modal-name').hidden) closeName(false);
+  else if (!$('#modal-confirm').hidden) $('#confirm-no').click();
   else if (!$('#modal-effects').hidden) $('#modal-effects').hidden = true;
   else if (!$('#modal-promo').hidden) $('#modal-promo').click(); // tocar fora das peças cancela
   else if (game.targeting) cancelPower();
-  else if (smallScreen.matches && focusedPower) focusPower(null);
+  else if (pickers.some((p) => p.close()));
+  else if (currentScreen() === 'game' && !$('#draft').hidden) peekBoard();
   else return false;
   return true;
 }
@@ -154,25 +181,61 @@ const signClass = (effect) => (effect.good ? 'is-good' : 'is-bad');
 const effectIcon = (effect) => `<div class="p-icon ${signClass(effect)}">${getPower(effect.powers[0]).icon}</div>`;
 const equippedPowers = () => save.loadout.map(getPower);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-const pointsMeter = () => {
-  const used = totalCost(save.loadout);
-  return Array.from({ length: MAX_POINTS }, (_, i) => `<i class="${i < used ? 'on' : ''}"></i>`).join('');
-};
 
 // ---------------- Menu ----------------
 const botName = (level) => (level.max ? 'Stockfish 19' : `Bot ${level.name}`);
 
 function renderMenu() {
-  const match = savedMatch();
-  $('#btn-resume').hidden = !match;
-  $('#btn-play').classList.toggle('menu-btn--primary', !match);
-  if (match) $('#resume-hint').textContent = `${botName(getLevel(match.level))}${MODES[modeOf(match.state)].tag} · lance ${Math.ceil(match.history.length / 2)}${match.clock ? ` · ${clockText(match.clock.left[match.player])}` : ''}`;
   const eq = equippedPowers();
   $('#menu-loadout').innerHTML = eq.map((p) => powerIcon(p)).join('');
   $('#menu-loadout-hint').textContent = eq.length ? plural(eq.length, 'poder equipado', 'poderes equipados') : 'Equipe seus poderes';
 }
 
-// ---------------- Nova partida, passo 1: o adversário ----------------
+// ---------------- Modo, tempo e cor: os mesmos botões em três telas ----------------
+const SIDE_NAME = { w: 'Brancas', b: 'Pretas' };
+/** big: o cartão grande do treino com bot; small: o botão pequeno da partida local e da sala. */
+const PICKS = {
+  mode: Object.entries(MODES).map(([value, m]) => ({ value, big: `<strong>${m.icon} ${m.name}</strong><small>${m.short ?? m.rule}</small>`, small: `${m.icon} ${m.name}` })),
+  minutes: TIMES.map((value) => ({
+    value, big: `<strong>${value || icon('M12 12c-2-2.7-3.4-4-5.4-4a4 4 0 0 0 0 8c2 0 3.4-1.3 5.4-4s3.4-4 5.4-4a4 4 0 0 1 0 8c-2 0-3.4-1.3-5.4-4z')}</strong><span>${value ? (value === 1 ? 'minuto' : 'minutos') : 'Sem tempo'}</span>`,
+    small: value ? `${value} min` : 'Sem tempo',
+  })),
+  color: [
+    { value: 'w', small: `<img src="${pieceUrl('w', 'k')}" alt=""> Brancas` },
+    { value: 'random', small: `<span class="half-king"><img src="${pieceUrl('w', 'k')}" alt=""><img src="${pieceUrl('b', 'k')}" alt=""></span> Sorteio` },
+    { value: 'b', small: `<img src="${pieceUrl('b', 'k')}" alt=""> Pretas` },
+  ],
+};
+/** Cria os botões dos grupos [data-pick] de uma tela. prefs: onde as escolhas dela ficam; render: redesenha a tela. */
+function bindPicks(screen, prefs, render) {
+  for (const box of screen.querySelectorAll('[data-pick]')) {
+    const key = box.dataset.pick, big = box.matches('.choices__row');
+    box.innerHTML = PICKS[key].map((o) => `<button class="${big ? `choice choice--${key}` : ''}" data-${key}="${o.value}" role="radio">${big ? o.big : o.small}</button>`).join('');
+    box.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      prefs[key] = PICKS[key].find((o) => String(o.value) === b.dataset[key]).value;
+      persist(); render();
+      if (key === 'mode' && prefs.mode !== 'classic') sfx.power(); else sfx.click();
+    });
+  }
+}
+/** Mostra as escolhas atuais, com a explicação do modo e do tempo, e pinta a tela com as cores do modo. */
+function drawPicks(screen, prefs) {
+  const note = (what, text) => { const el = screen.querySelector(`[data-note="${what}"]`); if (el) el.textContent = text; };
+  tint(prefs.mode);
+  for (const box of screen.querySelectorAll('[data-pick]')) {
+    for (const b of box.children) {
+      const on = b.dataset[box.dataset.pick] === String(prefs[box.dataset.pick]);
+      b.classList.toggle('is-selected', on);
+      b.setAttribute('aria-checked', on);
+    }
+  }
+  note('mode', MODES[prefs.mode].rule);
+  note('minutes', prefs.minutes ? `${plural(prefs.minutes, 'minuto', 'minutos')} para cada lado. Quem ficar sem tempo perde.` : 'Sem relógio: pense o quanto quiser.');
+}
+
+// ---------------- Treino com bot, passo 1: o adversário ----------------
 function renderLevels() {
   $('#levels').innerHTML = LEVELS.map((l) => `
     <button class="level ${l.max ? 'level--max' : ''} ${save.level === l.id ? 'is-selected' : ''}" data-level="${l.id}" role="radio" aria-checked="${save.level === l.id}">
@@ -192,50 +255,24 @@ $('#levels').addEventListener('click', (e) => {
   save.level = b.dataset.level; persist(); show('match');
 });
 
-// ---------------- Nova partida, passo 2: modo, tempo e o resto ----------------
-$('#time-picker').innerHTML = TIMES.map((n) => `
-  <button class="choice choice--time" data-minutes="${n}" role="radio">
-    <strong>${n || '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12c-2-2.7-3.4-4-5.4-4a4 4 0 0 0 0 8c2 0 3.4-1.3 5.4-4s3.4-4 5.4-4a4 4 0 0 1 0 8c-2 0-3.4-1.3-5.4-4z"/></svg>'}</strong>
-    <span>${n ? (n === 1 ? 'minuto' : 'minutos') : 'Sem tempo'}</span>
-  </button>`).join('');
+// ---------------- Treino com bot, passo 2: modo, tempo e o resto ----------------
+bindPicks($('#screen-match'), save, renderMatchSetup);
 function renderMatchSetup() {
-  const mark = (box, isOn) => $$(`${box} button`).forEach((b) => { b.classList.toggle('is-selected', isOn(b.dataset)); b.setAttribute('aria-checked', isOn(b.dataset)); });
-  tint(save.mode);
+  drawPicks($('#screen-match'), save);
   $('#match-rival').textContent = `Contra o ${botName(getLevel(save.level))}`;
-  mark('#mode-picker', (d) => d.mode === save.mode);
-  mark('#time-picker', (d) => +d.minutes === save.minutes);
-  mark('#color-picker', (d) => d.color === save.color);
-  mark('#bot-powers-picker', (d) => (d.bot === 'on') === save.botPowers);
-  $('#mode-note').textContent = MODES[save.mode].rule;
-  $('#time-note').textContent = save.minutes
-    ? `${plural(save.minutes, 'minuto', 'minutos')} para cada lado. Quem ficar sem tempo perde.`
-    : 'Sem relógio: pense o quanto quiser.';
-  $('#setup-loadout').innerHTML = equippedPowers().map((p) => powerIcon(p)).join('') || '<span class="mini-loadout__empty">Nenhum</span>';
+  $$('#bot-powers-picker button').forEach((b) => {
+    const on = (b.dataset.bot === 'on') === save.botPowers;
+    b.classList.toggle('is-selected', on);
+    b.setAttribute('aria-checked', on);
+  });
+  $('#setup-loadout').innerHTML = miniLoadout();
 }
-$('#time-picker').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-minutes]');
-  if (!b) return;
-  sfx.click();
-  save.minutes = +b.dataset.minutes; persist(); renderMatchSetup();
-});
-$('#color-picker').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-color]');
-  if (!b) return;
-  sfx.click();
-  save.color = b.dataset.color; persist(); renderMatchSetup();
-});
-
+const miniLoadout = () => equippedPowers().map((p) => powerIcon(p)).join('') || '<span class="mini-loadout__empty">Nenhum</span>';
 $('#bot-powers-picker').addEventListener('click', (e) => {
   const b = e.target.closest('[data-bot]');
   if (!b) return;
   sfx.click();
   save.botPowers = b.dataset.bot === 'on'; persist(); renderMatchSetup();
-});
-$('#mode-picker').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-mode]');
-  if (!b) return;
-  save.mode = b.dataset.mode; persist(); renderMatchSetup();
-  if (save.mode === 'classic') sfx.click(); else sfx.power();
 });
 
 // ---------------- Lista de efeitos ----------------
@@ -244,13 +281,12 @@ for (const good of [true, false]) {
   $(good ? '#effects-good' : '#effects-bad').innerHTML = EFFECTS.filter((e) => e.good === good).map((e) => `
     <li>${effectIcon(e)}<p><strong>${e.name}</strong>${!e.drawn ? '<em>só no Clássico</em>' : e.rare ? '<em>raro</em>' : ''}${e.text}</p></li>`).join('');
 }
-for (const id of ['#btn-effects', '#chaos-tag', '#luck']) $(id).addEventListener('click', () => { sfx.click(); $('#modal-effects').hidden = false; });
+$$('[data-effects]').forEach((el) => el.addEventListener('click', () => { sfx.click(); $('#modal-effects').hidden = false; }));
 $('#modal-effects').addEventListener('click', (e) => {
   if (e.target.closest('[data-close-effects]') || e.target === e.currentTarget) e.currentTarget.hidden = true;
 });
 
-// ---------------- Inventário ----------------
-let focusedPower = null;
+// ---------------- Montar um conjunto de poderes ----------------
 const turnTag = (p) => (p.free ? '<span class="turn-tag turn-tag--free">Livre</span>' : '<span class="turn-tag">Gasta turno</span>');
 const costTag = (p) => `<span class="cost">${plural(p.cost, 'ponto', 'pontos')}</span>`;
 /** O efeito que o poder deixa é positivo ou negativo? Nada, se ele for só um lance especial. */
@@ -259,85 +295,186 @@ function signTag(p) {
   return effect ? `<span class="sign-tag ${signClass(effect)}">Efeito ${effect.good ? 'positivo' : 'negativo'}</span>` : '';
 }
 
-/** Mostra o detalhe de um poder; null fecha. Em telas pequenas ele abre por cima da lista. */
-function focusPower(id) {
-  focusedPower = id;
-  $('#power-detail').classList.toggle('is-open', !!id);
-  renderInventory();
-}
-
-function renderInventory() {
-  const left = MAX_POINTS - totalCost(save.loadout);
-  $('#points-left').textContent = left;
-  $('#points-meter').innerHTML = pointsMeter();
-  $('#loadout').innerHTML = equippedPowers().map((p) => `
+/** Os pontos livres e os poderes de um conjunto. */
+function drawBudget(box, ids) {
+  const used = totalCost(ids);
+  box.querySelector('[data-left]').textContent = MAX_POINTS - used;
+  box.querySelector('[data-meter]').innerHTML = Array.from({ length: MAX_POINTS }, (_, i) => `<i class="${i < used ? 'on' : ''}"></i>`).join('');
+  box.querySelector('.loadout').innerHTML = ids.map(getPower).map((p) => `
     <button class="chip tier-${p.cost}" data-unequip="${p.id}" title="Remover ${p.name}">
       ${powerIcon(p)}<span>${p.name}</span><b>✕</b>
     </button>`).join('') || '<p class="loadout__empty">Nenhum poder equipado ainda.</p>';
-
-  $('#power-grid').innerHTML = POWERS.map((p, i) => {
-    const heading = p.cost === POWERS[i - 1]?.cost ? '' : `<h3 class="power-grid__head eyebrow">${plural(p.cost, 'ponto', 'pontos')}</h3>`;
-    const equipped = save.loadout.includes(p.id);
-    const cls = [equipped && 'is-equipped', !equipped && p.cost > left && 'is-pricey', focusedPower === p.id && 'is-focused'].filter(Boolean).join(' ');
-    return `${heading}<button class="power-card tier-${p.cost} ${cls}" data-power="${p.id}">
-      <span class="power-card__cost">${p.cost}</span>
-      ${powerIcon(p)}
-      <span class="power-card__name">${p.name}</span>
-      ${turnTag(p)}
-    </button>`;
-  }).join('');
-
-  const p = getPower(focusedPower);
-  const det = $('#power-detail');
-  if (!p) {
-    // em tela pequena o conteúdo fica até o painel terminar de descer
-    if (!smallScreen.matches) det.innerHTML = '<p class="power-detail__empty">Selecione um poder<br>para ver seus segredos.</p>';
-    return;
-  }
-  const equipped = save.loadout.includes(p.id);
-  det.innerHTML = `
-    <button class="sheet-close" data-close-detail aria-label="Fechar">✕</button>
-    ${powerIcon(p, 'p-icon--lg')}
-    <h3>${p.name}</h3>
-    <div class="power-detail__tags">${costTag(p)}${turnTag(p)}${signTag(p)}</div>
-    <p>${p.desc}</p>
-    <p class="power-detail__note">${p.free
-      ? 'Use antes do seu lance: você ainda joga normalmente no mesmo turno.'
-      : 'Usar este poder substitui o seu lance.'}</p>
-    <button class="cta" data-toggle-equip="${p.id}" ${!equipped && p.cost > left ? 'disabled' : ''}>
-      ${equipped ? 'Desequipar' : p.cost > left ? 'Faltam pontos' : 'Equipar'}</button>`;
 }
-function toggleEquip(id) {
-  if (save.loadout.includes(id)) {
-    save.loadout = save.loadout.filter((x) => x !== id);
-    sfx.click();
-  } else if (totalCost(save.loadout) + getPower(id).cost > MAX_POINTS) {
-    toast(`${getPower(id).name} custa ${plural(getPower(id).cost, 'ponto', 'pontos')} e só ${plural(MAX_POINTS - totalCost(save.loadout), 'resta', 'restam')}.`);
-    return;
-  } else {
-    save.loadout.push(id);
-    sfx.power();
+
+/**
+ * A lista de todos os poderes com o detalhe de um deles, no Inventário e na partida local.
+ * kit(): o conjunto que está sendo montado; change(ids): troca esse conjunto; render: redesenha a tela.
+ */
+const pickers = [];
+function kitPicker(screen, { kit, change, render }) {
+  const grid = screen.querySelector('.power-grid'), detail = screen.querySelector('.power-detail');
+  let focused = null;
+
+  function toggle(id) {
+    const ids = kit(), p = getPower(id), left = MAX_POINTS - totalCost(ids);
+    if (ids.includes(id)) { change(ids.filter((x) => x !== id)); sfx.click(); }
+    else if (p.cost <= left) { change([...ids, id]); sfx.power(); }
+    else { toast(`${p.name} custa ${plural(p.cost, 'ponto', 'pontos')} e só ${plural(left, 'resta', 'restam')}.`); return; }
+    persist();
+    render();
   }
-  persist();
-  renderInventory();
+
+  const picker = {
+    /** Mostra o detalhe de um poder; null fecha. Em telas pequenas ele abre por cima da lista. */
+    focus(id) {
+      focused = id;
+      detail.classList.toggle('is-open', !!id);
+      render();
+    },
+    /** A tela acabou de abrir. */
+    open() { picker.focus(smallScreen.matches ? null : focused); },
+    /** Fecha o detalhe, se ele estiver por cima da lista. Retorna se estava. */
+    close() {
+      if (!focused || !smallScreen.matches || !screen.matches('.is-active')) return false;
+      picker.focus(null);
+      return true;
+    },
+    draw() {
+      const ids = kit(), left = MAX_POINTS - totalCost(ids);
+      grid.innerHTML = POWERS.map((p, i) => {
+        const heading = p.cost === POWERS[i - 1]?.cost ? '' : `<h3 class="power-grid__head eyebrow">${plural(p.cost, 'ponto', 'pontos')}</h3>`;
+        const equipped = ids.includes(p.id);
+        const cls = [equipped && 'is-equipped', !equipped && p.cost > left && 'is-pricey', focused === p.id && 'is-focused'].filter(Boolean).join(' ');
+        return `${heading}<button class="power-card tier-${p.cost} ${cls}" data-power="${p.id}">
+          <span class="power-card__cost">${p.cost}</span>
+          ${powerIcon(p)}
+          <span class="power-card__name">${p.name}</span>
+          ${turnTag(p)}
+        </button>`;
+      }).join('');
+
+      const p = getPower(focused);
+      if (!p) {
+        // em tela pequena o conteúdo fica até o painel terminar de descer
+        if (!smallScreen.matches) detail.innerHTML = '<p class="power-detail__empty">Selecione um poder<br>para ver seus segredos.</p>';
+        return;
+      }
+      const equipped = ids.includes(p.id);
+      detail.innerHTML = `
+        <button class="sheet-close" data-close-detail aria-label="Fechar">✕</button>
+        ${powerIcon(p, 'p-icon--lg')}
+        <h3>${p.name}</h3>
+        <div class="power-detail__tags">${costTag(p)}${turnTag(p)}${signTag(p)}</div>
+        <p>${p.desc}</p>
+        <p class="power-detail__note">${p.free
+          ? 'Use antes do seu lance: você ainda joga normalmente no mesmo turno.'
+          : 'Usar este poder substitui o seu lance.'}</p>
+        <button class="cta" data-toggle-equip="${p.id}" ${!equipped && p.cost > left ? 'disabled' : ''}>
+          ${equipped ? 'Desequipar' : p.cost > left ? 'Faltam pontos' : 'Equipar'}</button>`;
+    },
+  };
+  screen.addEventListener('click', (e) => {
+    const card = e.target.closest('[data-power]'), un = e.target.closest('[data-unequip]'), tog = e.target.closest('[data-toggle-equip]');
+    if (e.target.closest('[data-close-detail]')) picker.focus(null);
+    else if (un) toggle(un.dataset.unequip);
+    else if (card && focused === card.dataset.power) toggle(focused); // o segundo clique no mesmo poder equipa ou remove
+    else if (card) { sfx.click(); picker.focus(card.dataset.power); }
+    else if (tog) { toggle(tog.dataset.toggleEquip); picker.close(); }
+  });
+  // girar o tablet ou esticar a janela muda o jeito de mostrar o detalhe
+  smallScreen.addEventListener('change', () => { if (screen.matches('.is-active')) render(); });
+  pickers.push(picker);
+  return picker;
 }
-// girar o tablet ou esticar a janela muda o jeito de mostrar o detalhe
-smallScreen.addEventListener('change', () => { if ($('#screen-inventory').classList.contains('is-active')) renderInventory(); });
-$('#screen-inventory').addEventListener('click', (e) => {
-  const card = e.target.closest('[data-power]');
-  const un = e.target.closest('[data-unequip]');
-  const tog = e.target.closest('[data-toggle-equip]');
-  if (e.target.closest('[data-close-detail]')) focusPower(null);
-  if (card) {
-    // o segundo clique no mesmo poder equipa ou remove
-    if (focusedPower === card.dataset.power) toggleEquip(focusedPower);
-    else { sfx.click(); focusPower(card.dataset.power); }
+
+// ---------------- Inventário ----------------
+const inventory = kitPicker($('#screen-inventory'), { kit: () => save.loadout, change: (ids) => { save.loadout = ids; }, render: renderInventory });
+function renderInventory() {
+  drawBudget($('#screen-inventory'), save.loadout);
+  inventory.draw();
+}
+
+// ---------------- Partida local: os dois lados no mesmo aparelho ----------------
+const PLAYER = { w: 'Jogador 1', b: 'Jogador 2' }; // quem não disse o nome
+let corner = 'w'; // de que lado são os poderes que estão sendo escolhidos
+bindPicks($('#screen-local'), save.local, renderLocal);
+$('#screen-local').addEventListener('click', (e) => { // antes do kitPicker: tirar um poder do outro lado também passa para ele
+  const side = e.target.closest('[data-corner]')?.dataset.corner;
+  if (!side || side === corner) return;
+  corner = side;
+  if (!e.target.closest('[data-unequip]')) { sfx.click(); renderLocal(); }
+});
+const localKits = kitPicker($('#screen-local'), { kit: () => save.local.kits[corner], change: (ids) => { save.local.kits[corner] = ids; }, render: renderLocal });
+const cornerBoxes = $$('[data-corner]');
+
+function openLocal() {
+  save.local.names.w ??= save.name || ''; // na primeira vez, as brancas já vêm com o seu nome
+  for (const box of cornerBoxes) box.querySelector('input').value = save.local.names[box.dataset.corner];
+  localKits.open();
+}
+function renderLocal() {
+  drawPicks($('#screen-local'), save.local);
+  for (const box of cornerBoxes) {
+    const color = box.dataset.corner, on = color === corner;
+    box.classList.toggle('is-picking', on);
+    drawBudget(box, save.local.kits[color]);
+    const pick = box.querySelector('.corner__pick');
+    pick.textContent = on ? 'Escolhendo' : 'Escolher poderes';
+    pick.setAttribute('aria-pressed', on);
   }
-  if (un) toggleEquip(un.dataset.unequip);
-  if (tog) {
-    toggleEquip(tog.dataset.toggleEquip);
-    if (smallScreen.matches) focusPower(null);
-  }
+  $('#local-who').textContent = `Poderes das ${SIDE_NAME[corner].toLowerCase()}`;
+  localKits.draw();
+}
+for (const box of cornerBoxes) {
+  box.querySelector('input').addEventListener('input', (e) => { save.local.names[box.dataset.corner] = tidyName(e.target.value); persist(); });
+}
+$('#local-swap').addEventListener('click', () => {
+  const { names, kits } = save.local;
+  [names.w, names.b] = [names.b, names.w];
+  [kits.w, kits.b] = [kits.b, kits.w];
+  persist(); sfx.move(); openLocal();
+});
+
+// ---------------- Multiplayer: criar uma sala ou entrar numa ----------------
+// Só as telas: as salas ainda não estão ligadas à internet (ver rooms.js).
+const room = { code: '' };
+const codeTiles = (code) => Array.from({ length: CODE_LENGTH }, (_, i) => `<i class="${i === code.length ? 'is-next' : ''}">${code[i] ?? ''}</i>`).join('');
+
+function openOnline() {
+  room.code = ''; // voltar da sala fecha a sala
+  $('#join-code').value = '';
+  renderJoin();
+}
+function renderJoin(note = '') {
+  const code = $('#join-code').value;
+  $('#join-tiles').innerHTML = codeTiles(code);
+  $('#form-join .cta').disabled = code.length < CODE_LENGTH;
+  $('#join-note').textContent = note;
+}
+$('#join-code').addEventListener('input', (e) => { e.target.value = cleanCode(e.target.value); renderJoin(); });
+$('#form-join').addEventListener('submit', (e) => {
+  e.preventDefault();
+  sfx.click();
+  renderJoin(`Ainda não dá para entrar na sala ${$('#join-code').value}. As salas vão abrir quando o jogo estiver ligado à internet.`);
+});
+$('#room-new').addEventListener('click', async () => {
+  sfx.click();
+  if (save.name === null && !(await askName())) return;
+  room.code = newCode();
+  show('room');
+});
+
+bindPicks($('#screen-room'), save, renderRoom);
+function renderRoom() {
+  drawPicks($('#screen-room'), save);
+  $('#room-code').innerHTML = codeTiles(room.code);
+  $('#room-code').setAttribute('aria-label', `Código da sala: ${[...room.code].join(' ')}`);
+  $('#room-you').textContent = yourName();
+  $('#room-loadout').innerHTML = miniLoadout();
+}
+$('#room-copy').addEventListener('click', async () => {
+  sfx.click();
+  try { await navigator.clipboard.writeText(room.code); toast('Código copiado.'); } catch { toast(`Não deu para copiar. O código é ${room.code}.`); }
 });
 
 // ---------------- Opções ----------------
@@ -351,6 +488,7 @@ function applyOptions() {
   board.setHints(save.hints);
   board.setCoords(save.coords);
   $('#opt-sound').checked = save.sound;
+  $('#opt-name').value = save.name ?? '';
   $('#opt-hints').checked = save.hints;
   $('#opt-coords').checked = save.coords;
   $('#theme-picker').innerHTML = THEMES.map(([id, a, b]) => `
@@ -358,6 +496,7 @@ function applyOptions() {
       <i style="background:${a}"></i><i style="background:${b}"></i><i style="background:${b}"></i><i style="background:${a}"></i>
     </button>`).join('');
 }
+$('#opt-name').addEventListener('change', (e) => { setName(e.target.value); applyOptions(); });
 $('#opt-sound').addEventListener('change', (e) => { save.sound = e.target.checked; persist(); applyOptions(); sfx.click(); });
 $('#opt-hints').addEventListener('change', (e) => { save.hints = e.target.checked; persist(); applyOptions(); });
 $('#opt-coords').addEventListener('change', (e) => { save.coords = e.target.checked; persist(); applyOptions(); });
@@ -380,6 +519,20 @@ function toast(msg, ms = 2600) {
 }
 /** A explicação de uma peça some quando você clica em outra ou faz o seu lance. */
 const stopExplaining = () => { if (explaining) $('#toast').classList.remove('on'); };
+/** Pergunta o nome antes da primeira partida. Responde false se a pessoa desistiu de começar. */
+let closeName = () => {};
+function askName() {
+  return new Promise((resolve) => {
+    const m = $('#modal-name'), input = $('#first-name');
+    closeName = (go) => { m.hidden = true; input.blur(); resolve(go); };
+    m.hidden = false;
+    input.value = '';
+    if (!TOUCH) input.focus(); // no celular, o teclado só sobe quando a pessoa toca no campo
+  });
+}
+$('#form-name').addEventListener('submit', (e) => { e.preventDefault(); setName($('#first-name').value); closeName(true); });
+$('#name-skip').addEventListener('click', () => { setName(''); closeName(true); });
+$('#modal-name').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeName(false); });
 function confirmBox(title, text, { danger = true } = {}) {
   return new Promise((resolve) => {
     $('#confirm-title').textContent = title;
@@ -399,20 +552,27 @@ function confirmBox(title, text, { danger = true } = {}) {
 const bot = new Bot();
 const game = {
   token: 0,            // muda a cada partida nova; respostas antigas do bot são ignoradas
-  level: getLevel(save.level),
-  player: 'w',
+  local: false,        // duas pessoas no mesmo aparelho? Se não, é contra o bot
+  level: getLevel(save.level), // o nível do bot; null na partida local
+  sides: null,         // quem joga de cada lado: { w, b }, cada um { name, sub, avatar, bot }
+  player: 'w',         // quem está na parte de baixo da tela: você ou, na partida local, quem está na vez
   over: true,
   thinking: false,
   state: newGame(),    // posição atual (ver rules.js)
-  // uma "foto" por turno: { state, mark, label, power, note, capture }. A primeira é a posição inicial.
+  // uma "foto" por turno: { state, by, mark, label, power, note, veiled, capture }. A primeira é a posição inicial.
+  // note conta o poder usado para quem o usou (by); veiled é o que o outro lado pode saber dele
   history: [],
   mark: null,          // casas destacadas do último lance
-  freePower: null,     // poder livre usado neste turno, à espera do lance normal: { id, note }
-  botPower: null,      // poder que o bot acabou de usar: { id, where }
+  freePower: null,     // poder livre usado neste turno, à espera do lance normal: { id, note, veiled }
+  lastPower: null,     // o último poder usado, para o outro lado ficar sabendo: { color, id, where }
   clock: null,         // relógio da partida (ver clock.js); null = sem tempo
   targeting: null,     // escolhendo alvo: { id, actions, picks }
   viewPly: null,       // null = posição atual; número = revendo o tabuleiro depois daquele lance
 };
+/** Como os textos chamam quem joga contra você: "o bot" ou "o adversário". */
+const rival = () => (game.local ? 'adversário' : 'bot');
+/** Na partida local os dois veem a mesma tela: o segredo de um só aparece enquanto é a vez dele. */
+const canSee = (color, st = game.state) => color === game.player && (!game.local || st.turn === color);
 const myTurn = () => !game.over && !game.thinking && game.state.turn === game.player;
 /** Modo Draft: você precisa escolher um poder antes de jogar? */
 const choosing = () => myTurn() && !!game.state.offer?.ids.length;
@@ -421,7 +581,7 @@ const board = new Board($('#board'), {
   canInteract: () => myTurn() && !choosing() && game.viewPly === null,
   onBlocked: () => { // clicou revendo: volta ao presente; clicou sem escolher o poder do Draft: chama a atenção para ele
     if (game.viewPly !== null && !game.over) viewTo(Infinity);
-    else if (choosing()) nudgeDraft();
+    else if (choosing()) openDraft();
   },
   isOwnPiece: (sq) => game.state.board[sqIdx(sq)]?.color === game.player,
   targets: (sq) => legalMoves(game.state, { from: sqIdx(sq) }).map((m) => ({ to: sqName(m.to), capture: m.capSq != null })),
@@ -433,20 +593,20 @@ applyOptions();
 
 /** O que cada efeito faz com a peça, do mais urgente ao menos. mine: a peça é sua; n: turnos que faltam (você só clica no seu turno). */
 const EXPLAIN = {
-  frozen: (mine) => `Peça congelada: ela não se move ${mine ? 'neste turno' : 'no próximo turno do bot'}.`,
+  frozen: (mine) => `Peça congelada: ela não se move ${mine ? 'neste turno' : `no próximo turno do ${rival()}`}.`,
   bomb: (mine, n) => (mine ? `Há uma bomba neste peão. Ele explode no fim ${n === 1 ? 'deste turno' : `do seu ${n}º turno, contando este`}.`
-    : `Há uma bomba neste peão do bot. Ele explode no fim do ${n === 1 ? 'próximo' : `${n}º`} turno dele.`),
-  shield: (mine) => (mine ? 'Escudo: o bot não pode capturar esta peça no próximo turno dele.' : 'Escudo: você não pode capturar esta peça neste turno.'),
+    : `Há uma bomba neste peão do ${rival()}. Ele explode no fim do ${n === 1 ? 'próximo' : `${n}º`} turno dele.`),
+  shield: (mine) => (mine ? `Escudo: o ${rival()} não pode capturar esta peça no próximo turno dele.` : 'Escudo: você não pode capturar esta peça neste turno.'),
   trench: (mine, n) => (mine ? 'Trincheira: este peão está protegido, mas preso no lugar.'
     : `Trincheira: você não pode capturar este peão ${n === 1 ? 'neste turno' : `por ${n} turnos, contando este`}. Ele está preso no lugar.`),
-  guard: (mine) => (mine ? 'Guarda-Costas: se o bot capturar esta peça, quem cai é o peão encostado nela.' : 'Guarda-Costas: se você capturar esta peça agora, leva só o peão encostado nela.'),
+  guard: (mine) => (mine ? `Guarda-Costas: se o ${rival()} capturar esta peça, quem cai é o peão encostado nela.` : 'Guarda-Costas: se você capturar esta peça agora, leva só o peão encostado nela.'),
   guardian: () => 'Este peão é o Guarda-Costas de uma peça encostada nele.',
-  vengeance: () => 'Vingança: se o bot capturar esta peça, a dele fica congelada.',
-  crown: (mine) => `Coroação: ${mine ? 'neste turno' : 'no próximo turno do bot'}, esta peça também anda como dama.`,
+  vengeance: () => `Vingança: se o ${rival()} capturar esta peça, a dele fica congelada.`,
+  crown: (mine) => `Coroação: ${mine ? 'neste turno' : `no próximo turno do ${rival()}`}, esta peça também anda como dama.`,
   veteran: () => 'Veterano: este peão também captura reto para a frente, e o rei inimigo não pode parar ali.',
-  marked: (mine, n) => `Marca do Caçador: esta peça não pode receber Escudo nem Trincheira por ${mine ? plural(n, 'turno seu', 'turnos seus') : plural(n, 'turno do bot', 'turnos do bot')}.`,
+  marked: (mine, n) => `Marca do Caçador: esta peça não pode receber Escudo nem Trincheira por ${mine ? plural(n, 'turno seu', 'turnos seus') : plural(n, `turno do ${rival()}`, `turnos do ${rival()}`)}.`,
 };
-/** Conta que efeitos há na peça clicada, sua ou do bot: por que ela não se move, quando explode... */
+/** Conta que efeitos há na peça clicada, sua ou do adversário: por que ela não se move, quando explode... */
 function explainEffects(i) {
   const st = game.state, p = st.board[i];
   stopExplaining();
@@ -464,14 +624,14 @@ const lasting = (until, st) => ({
   yours: ((until - st.turnNo) % 2 === 0 ? st.turn : other(st.turn)) === game.player,
 });
 
-/** Efeitos que aparecem em cima de uma peça. A Vingança do bot é secreta: só a sua é mostrada. */
+/** Efeitos que aparecem em cima de uma peça. A Vingança é secreta: só a sua é mostrada. */
 function effectsOn(p, i, st) {
   const fx = ['shield', 'trench', 'frozen', 'marked', 'bomb'].filter((k) => p[k]).map((k) => ({ kind: k, ...lasting(p[k], st) }));
   for (const g of st.guards) {
     if (g.piece === p.id) fx.push({ kind: 'guard', ...lasting(g.until, st) });
     if (g.pawn === p.id) fx.push({ kind: 'guardian' });
   }
-  for (const v of st.vengeances) if (v.piece === p.id && v.color === game.player) fx.push({ kind: 'vengeance', ...lasting(v.until, st) });
+  for (const v of st.vengeances) if (v.piece === p.id && canSee(v.color, st)) fx.push({ kind: 'vengeance', ...lasting(v.until, st) });
   for (const o of st.portals) if (o.squares.includes(i)) fx.push({ kind: 'portal', ...lasting(o.until, st) }); // a peça tapa o contador do portal
   return [...fx, ...['veteran', 'crown'].filter((k) => p[k]).map((kind) => ({ kind }))];
 }
@@ -483,7 +643,7 @@ function drawState(st, mark) {
     check: checked && sqName(kingSq(st, checked)),
     things: [
       ...st.walls.map(({ sq, until }) => ({ kind: 'wall', square: sqName(sq), ...lasting(until, st) })),
-      ...st.portals.flatMap(({ squares, until }) => squares.map((sq) => ({ kind: 'portal', square: sqName(sq), ...lasting(until, st) }))),
+      ...st.portals.flatMap(({ color, squares, until }) => squares.map((sq) => ({ kind: 'portal', square: sqName(sq), foe: color !== game.player, ...lasting(until, st) }))),
     ],
   });
   renderCaptured(st);
@@ -497,8 +657,9 @@ function refresh() {
   renderStatus();
   renderLuck();
   renderPowerBar();
-  renderBotPowers();
+  renderFoePowers();
   renderDraft();
+  if (game.over && game.fallen) board.topple(sqName(kingSq(game.state, game.fallen)));
 }
 
 // ---------------- Revendo lances passados ----------------
@@ -541,85 +702,90 @@ $('#moves').addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (!document.body.classList.contains('in-game')) return;
-  if ($$('.modal').some((m) => !m.hidden)) return;
+  if (duelOpen() || $$('.modal').some((m) => !m.hidden)) { if (e.key === 'Escape') skipDuel(); return; }
   if (e.key === 'Escape' && game.targeting) { cancelPower(); return; }
+  if (e.key === 'Escape' && !$('#draft').hidden) { peekBoard(); return; }
   const key = { ArrowLeft: 'prev', ArrowRight: 'next', ArrowUp: 'start', Home: 'start', ArrowDown: 'end', End: 'end' }[e.key];
   if (!key) return;
   e.preventDefault();
   navigate(key);
 });
 
-// ---------------- Partida salva ----------------
-// O celular costuma descarregar a página quando você troca de aplicativo. Por isso a partida
-// é guardada a cada turno, e o menu oferece "Continuar".
-const MATCH_KEY = 'xadrez-arcano:partida', MATCH_VERSION = 1;
-
-function savedMatch() {
-  const m = load(MATCH_KEY);
-  return m?.v === MATCH_VERSION ? m : null;
-}
-function saveMatch() {
-  const { level, player, state, mark, freePower, botPower, clock, history, over } = game;
-  store(MATCH_KEY, over ? null : { v: MATCH_VERSION, level: level.id, player, state, mark, freePower, botPower, clock: clock?.save(), history });
-}
-/** Saindo no meio de um turno: a partida salva é a do último lance, mas o tempo gasto desde então conta. */
-function saveClock() {
-  const saved = !game.over && game.clock && savedMatch();
-  if (saved) store(MATCH_KEY, { ...saved, clock: game.clock.save() });
-}
-
 // ---------------- Começo da partida ----------------
+/** A posição inicial. A semente faz os sorteios do Chaos e do Draft (ver rollsOf em rules.js). */
+const freshState = (mode, kits) => ({
+  ...newGame(mode === 'classic' ? kits : undefined), // nos outros modos ninguém leva poderes
+  chaos: mode === 'chaos', draft: mode === 'draft', seed: crypto.getRandomValues(new Uint32Array(1))[0],
+});
+const matchLabel = (mode, minutes) => `${MODES[mode].name}, ${minutes ? plural(minutes, 'minuto', 'minutos') : 'sem relógio'}`;
+/** O que cada lado mostra na tela de batalha. */
+const fighterOf = (state, color, extra) => ({ name: game.sides[color].name, color, piece: 'k', powers: state.powers[color].map((p) => getPower(p.id)), ...extra });
+
+/** Treino com bot. */
 function startGame() {
-  const level = getLevel(save.level);
-  const player = save.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : save.color;
-  const classic = save.mode === 'classic'; // nos outros modos ninguém leva poderes
-  const kit = classic ? save.loadout : [];
-  const botKit = classic && save.botPowers ? pickBotKit(kit, level) : [];
-  const state = { ...newGame({ [player]: kit, [other(player)]: botKit }), chaos: save.mode === 'chaos', draft: save.mode === 'draft' };
-  store(MATCH_KEY, null);
+  const level = getLevel(save.level), { mode, minutes } = save;
+  const player = save.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : save.color, foe = other(player);
+  const state = freshState(mode, { [player]: save.loadout, [foe]: save.botPowers ? pickBotKit(save.loadout, level) : [] });
   openMatch({
-    level, player, state, mark: null, freePower: null, botPower: null, history: [{ state, mark: null }],
-    clock: save.minutes ? new Clock(save.minutes) : null,
-  });
-  if (state.draft) toast(`A primeira escolha de poder vem depois do seu ${DRAFT_TURNS}º lance.`, 4500);
-  if (botKit.length) toast(`O bot trouxe ${botKit.map((id) => getPower(id).name).join(', ').replace(/, ([^,]*)$/, ' e $1')}.`, 4500);
+    local: false, level, player, state, clock: minutes ? new Clock(minutes) : null,
+    sides: {
+      [player]: { name: yourName(), sub: SIDE_NAME[player], avatar: pieceUrl(player, 'k') },
+      [foe]: { name: botName(level), sub: `<i>${level.name} · </i>${level.elo}`, avatar: pieceUrl('b', level.piece), bot: true },
+    },
+  }, () => duel({
+    you: fighterOf(state, player), foe: fighterOf(state, foe, { piece: level.piece, max: level.max, rating: level.max ? 'força máxima' : level.elo }),
+    mode, label: matchLabel(mode, minutes),
+  }));
 }
 
-function resumeGame() {
-  const saved = savedMatch();
-  if (!saved) { renderMenu(); return; } // ela terminou em outra aba
-  const { level, player, state, mark, freePower, botPower, clock, history } = saved;
-  // uma partida de antes dos poderes novos não tem todos os campos, e uma do Chaos de antes pode ter poderes
-  const full = (st) => ({ ...NO_EFFECTS, ...st, ...(st.chaos && { powers: { w: [], b: [] } }) });
+/** Partida local: os dois jogam no mesmo aparelho, e as brancas começam na parte de baixo da tela. */
+function startLocal() {
+  const { mode, minutes, names, kits } = save.local, state = freshState(mode, kits);
+  const side = (color) => ({ name: names[color] || PLAYER[color], sub: SIDE_NAME[color], avatar: pieceUrl(color, 'k') });
   openMatch({
-    level: getLevel(level), player, state: full(state), mark, freePower, botPower,
-    clock: clock ? new Clock(clock.minutes, clock.left) : null,
-    history: history.map((h) => ({ ...h, state: full(h.state) })),
-  });
+    local: true, level: null, player: 'w', state, clock: minutes ? new Clock(minutes) : null, sides: { w: side('w'), b: side('b') },
+  }, () => duel({ you: fighterOf(state, 'w'), foe: fighterOf(state, 'b'), mode, label: matchLabel(mode, minutes) }));
 }
 
-/** Abre a tela de partida, do começo ou de onde parou. */
-async function openMatch(match) {
-  Object.assign(game, match, { over: false, thinking: false, targeting: null, viewPly: null });
+/** As duas barras: em cima quem joga contra, embaixo você ou, na partida local, quem está na vez. */
+function renderSides() {
+  for (const [at, color] of [['foe', other(game.player)], ['you', game.player]]) {
+    const { name, sub, avatar, bot: isBot } = game.sides[color], face = $(`#${at}-avatar`);
+    $(`#${at}-name`).textContent = name; // escrito pela pessoa: nunca como HTML
+    $(`#${at}-sub`).innerHTML = sub;
+    face.className = `avatar avatar--${isBot ? 'bot' : 'you'}`;
+    face.innerHTML = `<img src="${avatar}" alt="">`;
+  }
+}
+
+/** Abre a tela de partida. intro: a tela de batalha, que avisa quando a partida pode começar. */
+async function openMatch(match, intro) {
+  Object.assign(game, match, {
+    over: false, thinking: false, targeting: null, viewPly: null, fallen: null, mark: null, freePower: null, lastPower: null,
+    history: [{ state: match.state, mark: null }],
+  });
   const token = ++game.token, { level, player, state } = game;
-
-  $('#bot-name').textContent = botName(level);
-  $('#bot-sub').innerHTML = `<i>${level.name} · </i>${level.elo}`;
-  $('#bot-avatar').innerHTML = `<img src="${pieceUrl('b', level.piece)}" alt="">`;
-  $('#you-sub').textContent = player === 'w' ? 'Brancas' : 'Pretas';
   $('#thinking').classList.remove('on');
   $('#modal-result').hidden = true;
+  document.body.classList.toggle('is-local', game.local);
 
   board.setPosition([]); // limpa para as peças "nascerem"
   board.setOrientation(player);
   setDrawing(false);
-  draftFocus = null;
+  resetDraft();
   show('game');
+  renderSides();
   refresh();
   $$('.clock').forEach((el) => { el.hidden = !game.clock; });
-  warned = !!game.clock?.isLow(player);
+  warned.clear();
   syncClock();
-  sfx.start();
+  const ready = intro(); // enquanto a batalha aparece, o Stockfish carrega
+  ready.then(() => {
+    if (token !== game.token) return;
+    board.enter();
+    if (state.draft) toast(`A primeira escolha de poder vem depois do ${DRAFT_TURNS}º lance de cada lado.`, 4500);
+  });
+  if (game.local) return;
 
   try {
     await bot.prepare(level, state.chaos || state.draft || state.powers[other(player)].length > 0);
@@ -627,6 +793,7 @@ async function openMatch(match) {
     if (token === game.token) engineFailed();
     return;
   }
+  await ready;
   if (token === game.token && state.turn !== player) botTurn();
 }
 
@@ -642,11 +809,13 @@ function engineFailed() {
 
 // ---------------- Relógio ----------------
 // Só anda com a partida na tela, e só depois que cada lado fez o seu primeiro lance.
-let clockTimer = null, warned = false; // warned: o aviso de pouco tempo já tocou
+let clockTimer = null;
+const warned = new Set(); // as cores que já ouviram o aviso de pouco tempo
 function syncClock() {
   const { clock, state, player } = game;
   const on = !!clock && !game.over && !document.hidden && game.history.length > 2
-    && (state.turn === player || game.thinking); // o do bot espera o Stockfish carregar
+    && (state.turn === player || game.thinking) // o do bot espera o Stockfish carregar, e na partida local o tabuleiro virar
+    && !(draft.hold && choosing()); // o seu espera as cartas do Draft chegarem
   clock?.run(on ? state.turn : null);
   clearInterval(clockTimer);
   if (on) clockTimer = setInterval(tick, 100);
@@ -655,7 +824,7 @@ function syncClock() {
 function drawClock() {
   const { clock, player } = game;
   if (!clock) return;
-  for (const [id, color] of [['#clock-top', other(player)], ['#clock-bottom', player]]) {
+  for (const [id, color] of [['#clock-top', other(player)], ['#clock-bottom', player], ['#clock-draft', player]]) {
     const el = $(id), text = clockText(clock.read(color));
     if (el.textContent !== text) el.textContent = text;
     el.classList.toggle('is-on', clock.running === color);
@@ -665,42 +834,41 @@ function drawClock() {
 function tick() {
   if (outOfTime()) return;
   drawClock();
-  if (!warned && game.state.turn === game.player && game.clock.isLow(game.player)) { warned = true; sfx.low(); }
+  const { player } = game;
+  if (!warned.has(player) && game.state.turn === player && game.clock.isLow(player)) { warned.add(player); sfx.low(); }
 }
 /** Acabou o tempo de quem está na vez? Se sim, encerra a partida. */
 function outOfTime() {
   const { clock, state, player } = game;
   if (game.over || !clock || clock.read(state.turn) > 0) return false;
-  const mine = state.turn === player;
+  const loser = state.turn, mine = loser === player, winner = other(loser), fair = canStillMate(state, winner); // regra da FIDE
   while (closeTop()); // uma escolha que ficou aberta não vale mais
   if (game.thinking) bot.stop();
   setThinking(false);
-  if (!canStillMate(state, other(state.turn))) { // regra da FIDE
-    endGame('draw', 'Empate', `${mine ? 'Seu tempo acabou, mas o bot não tem' : 'O tempo do bot acabou, mas você não tem'} peças para dar xeque-mate. Pela regra oficial, é empate.`);
-  } else if (mine) endGame('lose', 'Derrota', 'Seu tempo acabou.');
-  else endGame('win', 'Vitória', `O tempo do bot acabou. Você venceu o nível ${game.level.name}.`);
+  const late = game.local ? `O tempo d${army(loser)} acabou` : mine ? 'Seu tempo acabou' : 'O tempo do bot acabou';
+  if (!fair) {
+    const lacks = game.local ? `${army(winner)} não têm` : mine ? 'o bot não tem' : 'você não tem';
+    endGame(null, `${late}, mas ${lacks} peças para dar xeque-mate. Pela regra oficial, é empate.`);
+  } else endGame(winner, `${late}.${game.local ? ` ${wins(winner)}` : mine ? '' : ` Você venceu o nível ${game.level.name}.`}`);
   refresh();
-  saveMatch(); // acabou: não fica nada para continuar
   return true;
 }
-document.addEventListener('visibilitychange', () => { syncClock(); if (document.hidden) saveClock(); });
+document.addEventListener('visibilitychange', syncClock);
 
 // ---------------- Lances ----------------
 /** Registra o fim de um turno (lance normal ou poder que gasta turno). */
-function commitTurn(state, { mark, label, power = null, note = '', capture = false }) {
+function commitTurn(state, { mark, label, power = null, note = '', veiled = note, capture = false }) {
   if (outOfTime()) return;
-  // no fim de cada turno, menos no que termina a partida: a sorte do Chaos, ou a escolha do Draft se chegou a hora
-  if ((state.chaos || state.offer) && !gameResult(state, [...game.history.map((h) => h.state), state])) state = state.chaos ? stir(state) : deal(state);
+  const by = game.state.turn;
+  state = closeTurn(state, game.history.map((h) => h.state));
   const news = happenings(state), boom = news.some((n) => n.boom), luck = news.find((n) => n.effect)?.effect;
   game.state = state;
   game.mark = mark;
   game.freePower = null;
-  if (state.turn !== game.player) game.botPower = null; // você já respondeu ao poder do bot
-  game.history.push({ state, mark, label, power, note: [note, ...news.filter((n) => !n.effect).map((n) => n.text)].filter(Boolean).join(' · '), capture: capture || boom });
+  if (game.lastPower?.color !== by) game.lastPower = null; // o poder do outro lado já teve resposta
+  game.history.push({ state, by, mark, label, power, note, veiled, capture: capture || boom });
   refresh();
   stopExplaining();
-  const alerts = news.filter((n) => !n.effect || !n.square); // o que a sorte deu aparece escrito em cima da peça
-  if (alerts.length) toast(alerts.map((n) => n.text).join(' '), 5000);
   for (const { square, boom: burst, effect } of news) {
     if (!square) continue;
     const look = effect ? (effect.good ? 'good' : 'bad') : burst ? 'boom' : '';
@@ -713,18 +881,43 @@ function commitTurn(state, { mark, label, power = null, note = '', capture = fal
   else if (power && !getPower(power).free) sfx.power();
   else sfx.move();
   if (luck) sfx.luck(luck.good);
-  if (state.turn === game.player && state.offer) sfx.draft();
   checkGameOver();
+  if (!game.local || game.over) tellNews(); // na partida local, quem precisa saber é quem joga agora: passBoard conta
   syncClock();
-  saveMatch();
+}
+/** Um aviso com o que aconteceu sozinho no último turno. O que a sorte deu aparece escrito em cima da peça. */
+function tellNews() {
+  const alerts = happenings(game.state).filter((n) => !n.effect || !n.square);
+  if (alerts.length) toast(alerts.map((n) => n.text).join(' '), 5000);
+}
+
+/** O turno passou para o outro lado: o bot pensa ou, na partida local, o tabuleiro vira para quem joga agora. */
+function nextPlayer() {
+  if (game.over) return;
+  if (game.local) passBoard(); else botTurn();
+}
+async function passBoard() {
+  const { token, state } = game, stale = () => token !== game.token || game.over;
+  await pause(game.history.at(-1).power || state.events.length ? 1300 : 600); // tempo de ver o que aconteceu
+  if (stale()) return;
+  await board.turn(() => {
+    if (stale()) return;
+    game.player = state.turn;
+    board.setOrientation(game.player);
+    hushCalls();
+    renderSides();
+    refresh();
+    syncClock(); // só agora o tempo de quem joga começa a correr
+    tellNews();
+  });
 }
 
 const PIECE_NAME = { p: 'peão', n: 'cavalo', b: 'bispo', r: 'torre', q: 'dama' };
-/** O que a sorte deu no modo Chaos. Da Vingança do bot só se sabe que existe, não em que peça. */
+/** O que a sorte deu no modo Chaos. Da Vingança do outro lado só se sabe que existe, não em que peça. */
 function luckNews(st, { effect: id, color, sq }) {
   const effect = getEffect(id), mine = color === game.player, { type } = st.board[sq], she = type === 'r' || type === 'q';
-  if (id === 'vengeance' && !mine) return { text: 'Uma peça do bot ganhou Vingança secreta.', square: null, effect };
-  const who = mine ? `${she ? 'Sua' : 'Seu'} ${PIECE_NAME[type]} de ${sqName(sq)}` : `${she ? 'A' : 'O'} ${PIECE_NAME[type]} do bot em ${sqName(sq)}`;
+  if (id === 'vengeance' && !canSee(color)) return { text: `Uma peça ${mine ? 'sua' : `do ${rival()}`} ganhou Vingança secreta.`, square: null, effect };
+  const who = mine ? `${she ? 'Sua' : 'Seu'} ${PIECE_NAME[type]} de ${sqName(sq)}` : `${she ? 'A' : 'O'} ${PIECE_NAME[type]} do ${rival()} em ${sqName(sq)}`;
   return { text: `${who} ${effect.got.replace('@', she ? 'a' : 'o')}.`, square: sqName(sq), effect };
 }
 
@@ -743,7 +936,7 @@ function happenings(st) {
       text = mine ? `Vingança: a peça que capturou a sua ficou congelada em ${where}.` : `Era a peça da Vingança! A sua, em ${where}, fica congelada no seu próximo turno.`;
     } else if (safe) text = `A bomba explodiu, mas a proteção salvou o peão de ${where}.`;
     else {
-      text = `A bomba explodiu: ${mine ? 'você' : 'o bot'} perdeu o peão de ${where}.`;
+      text = `A bomba explodiu: ${mine ? 'você' : `o ${rival()}`} perdeu o peão de ${where}.`;
       if (inCheck(st, color)) text += mine ? ' Seu rei ficou em xeque, e você responde no seu turno.' : ' O rei dele ficou em xeque, e ele responde no turno dele.';
     }
     return [{ text, square: where, boom: power === 'bomba' }];
@@ -757,6 +950,7 @@ function commitMove(m) {
     label: toSan(st, m),
     power: game.freePower?.id,
     note: game.freePower?.note,
+    veiled: game.freePower?.veiled,
     capture: m.capSq != null,
   });
 }
@@ -772,7 +966,7 @@ async function playerMove(from, to) {
   }
   if (!move) { refresh(); return; }
   commitMove(move);
-  if (!game.over) botTurn();
+  nextPlayer();
 }
 
 const pause = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
@@ -795,9 +989,8 @@ async function botTurn() {
     const id = await bot.draft(state, timeLeft());
     if (stale()) return;
     state = game.state = pick(state, id);
-    callOut(getPower(id), 'O bot escolheu');
-    renderBotPowers();
-    saveMatch();
+    callOut('foe', getPower(id), 'O bot escolheu');
+    renderFoePowers();
     await pause(hurry(1300)); // tempo de ver a escolha
     if (stale()) return;
   }
@@ -808,8 +1001,7 @@ async function botTurn() {
 
   if (plan.power) {
     const { id, path } = plan.power;
-    const action = powerActions(state, id).find((a) => String(a.path) === String(path));
-    game.botPower = { id, where: getPower(id).secret ? 'alvo secreto' : pathText(path) };
+    const action = findPower(state, plan.power);
     announcePower(id, path);
     if (!getPower(id).free) setThinking(false);
     if (applyPower(id, action, benefit(plan))) return;
@@ -817,7 +1009,7 @@ async function botTurn() {
     if (stale()) return;
   }
   setThinking(false);
-  commitMove(legalMoves(game.state).find((m) => toUci(m) === plan.uci));
+  commitMove(findMove(game.state, plan.uci));
 }
 
 /** O que o bot esperava conseguir com o poder; aparece ao passar o mouse na lista de lances. */
@@ -829,51 +1021,79 @@ function benefit({ gain, before, after }) {
   return gain < 10 ? '' : ` · ganho estimado: ${pawns.replace('.', ',')} ${pawns >= 2 ? 'peões' : 'peão'}`;
 }
 
-/** Faixa sobre o tabuleiro: "O bot usou ...", "O bot escolheu ...". */
-let callTimer;
-function callOut(p, text) {
-  const el = $('#power-call');
-  el.className = `power-call tier-${p.cost} on`;
-  el.innerHTML = `<div class="p-icon">${p.icon}</div><span>${text}<strong>${p.name}</strong></span>`;
-  clearTimeout(callTimer);
-  callTimer = setTimeout(() => el.classList.remove('on'), 2200);
-}
 function announcePower(id, path) {
   const p = getPower(id);
-  callOut(p, 'O bot usou');
+  callOut('foe', p, 'O bot usou');
   if (!p.secret) board.pulse(path.filter((x) => typeof x === 'number').map(sqName));
 }
 
 // ---------------- Modo Draft: escolher um poder ----------------
-let draftFocus = null; // telas pequenas: o primeiro toque explica o poder, o segundo escolhe
+// view: 'wait' = você ainda está vendo o lance do bot; 'cards' = cartas na tela; 'peek' = olhando o tabuleiro
+const draft = { key: null, view: 'wait', timer: 0, ready: 0, hold: false };
+/** Deixa tudo pronto para outra partida. */
+function resetDraft() {
+  clearTimeout(draft.timer);
+  Object.assign(draft, { key: null, view: 'wait', hold: false });
+  $('#draft').classList.remove('is-leaving', 'is-dealing');
+  $('#draft').hidden = true;
+}
 function renderDraft() {
-  const box = $('#draft'), { offer } = game.state;
-  box.hidden = !choosing() || game.viewPly !== null; // revendo lances, os painéis voltam a aparecer
-  if (box.hidden) return;
-  const lost = offer.lost ? `Você não usou ${getPower(offer.lost).name} e perdeu esse poder.` : '';
-  $('#draft-note').textContent = lost || `Vale pelos seus próximos ${DRAFT_TURNS} lances, contando este.`;
-  $('#draft-options').innerHTML = offer.ids.map(getPower).map((p) => `
-    <button class="draft-card tier-${p.cost} ${p.id === draftFocus ? 'is-focused' : ''}" data-draft="${p.id}">
-      <span class="p-icon">${p.icon}</span>
-      <span class="draft-card__name">${p.name}</span>
-      ${turnTag(p)}
-      <small>${p.desc}</small>
-    </button>`).join('');
-  $('#draft-desc').textContent = draftFocus ? getPower(draftFocus).desc : `${lost} Toque num poder para ver o que ele faz.`.trim();
+  const box = $('#draft');
+  if (!choosing()) {
+    clearTimeout(draft.timer);
+    if (!box.classList.contains('is-leaving')) box.hidden = true; // a carta escolhida ainda está voando
+    return;
+  }
+  const key = `${game.state.turnNo} ${game.state.offer.ids}`;
+  if (key !== draft.key) { // escolha nova: primeiro você vê o lance do bot. O seu relógio espera
+    clearTimeout(draft.timer);
+    Object.assign(draft, { key, view: 'wait', hold: true });
+    draft.timer = setTimeout(openDraft, 800);
+  }
+  box.hidden = draft.view !== 'cards' || game.viewPly !== null;
 }
-/** Chama a atenção para a escolha: sem ela, não dá para jogar. */
-function nudgeDraft() {
-  $('#draft').animate([0, -6, 6, -3, 0].map((x) => ({ transform: `translateX(${x}px)` })), 260);
+/** As cartas saltam na tela; voltando do tabuleiro, só reaparecem. */
+function openDraft() {
+  if (!choosing()) return;
+  const box = $('#draft'), fresh = draft.view === 'wait', { offer } = game.state;
+  clearTimeout(draft.timer);
+  draft.view = 'cards';
+  if (game.viewPly !== null) viewTo(Infinity);
+  setDrawing(false);
+  box.classList.remove('is-leaving');
+  box.classList.toggle('is-dealing', fresh);
+  $('#draft h3').textContent = game.local ? `Poder das ${SIDE_NAME[game.player].toLowerCase()}` : 'Escolha um poder';
+  $('#draft-note').textContent = offer.lost ? `Você não usou ${getPower(offer.lost).name} e perdeu esse poder.` : `Vale pelos seus próximos ${DRAFT_TURNS} lances, contando este.`;
+  $('#draft-cards').innerHTML = offer.ids.map((id, i) => draftCard(getPower(id), i, turnTag(getPower(id)))).join('');
+  box.hidden = false;
+  if (!fresh) return;
+  sfx.deal();
+  draft.ready = performance.now() + 450; // um clique que era para o tabuleiro não escolhe uma carta sem querer
+  draft.timer = setTimeout(() => { draft.hold = false; box.classList.remove('is-dealing'); syncClock(); }, 820);
 }
-$('#draft-options').addEventListener('click', (e) => {
-  const id = e.target.closest('[data-draft]')?.dataset.draft;
-  if (!id || !choosing()) return;
-  if (smallScreen.matches && draftFocus !== id) { draftFocus = id; sfx.click(); renderDraft(); return; }
-  draftFocus = null;
-  game.state = pick(game.state, id);
+/** Guarda as cartas para você olhar o tabuleiro. Clicar nele, ou em "Escolher um poder", traz de volta. */
+function peekBoard() {
+  clearTimeout(draft.timer);
+  Object.assign(draft, { view: 'peek', hold: false });
+  $('#draft').classList.remove('is-dealing');
+  syncClock();
+  renderDraft();
+}
+$('#btn-peek').addEventListener('click', () => { sfx.click(); peekBoard(); });
+$('#draft-cards').addEventListener('click', async (e) => {
+  const card = e.target.closest('[data-draft]'), box = $('#draft');
+  if (!card || !choosing() || performance.now() < draft.ready) return;
+  clearTimeout(draft.timer);
+  draft.hold = false;
+  box.classList.remove('is-dealing');
+  box.classList.add('is-leaving');
+  card.classList.add('is-picked');
+  game.state = pick(game.state, card.dataset.draft);
   refresh();
+  syncClock();
   sfx.power();
-  saveMatch(); // sair e voltar não sorteia de novo
+  await flyCard(card, $('#power-bar'));
+  if (box.classList.contains('is-leaving')) { box.classList.remove('is-leaving'); box.hidden = true; }
 });
 
 // ---------------- Usar poderes ----------------
@@ -933,26 +1153,28 @@ function pickTarget(i) {
 
 const pathText = (path) => path.map((x) => (typeof x === 'number' ? sqName(x) : { n: 'cavalo', b: 'bispo' }[x])).join(' → ');
 
-/** Aplica um poder, seu ou do bot. Retorna true se ele gastou o turno. */
+/** Aplica um poder, seu ou do outro lado. Retorna true se ele gastou o turno. */
 function applyPower(id, action, extra = '') {
-  const p = getPower(id), hidden = p.secret && game.state.turn !== game.player;
-  const note = [p.name, hidden ? 'alvo secreto' : pathText(action.path)].filter(Boolean).join(': ') + extra;
+  const p = getPower(id), target = pathText(action.path), where = p.secret ? 'alvo secreto' : target;
+  const tell = (at) => [p.name, at].filter(Boolean).join(': ') + extra, note = tell(target), veiled = tell(where);
+  game.lastPower = { color: game.state.turn, id, where };
   if (p.free) {
     // não gasta turno: aplica o efeito e espera o lance normal
     game.state = action.state;
-    game.freePower = { id, note };
+    game.freePower = { id, note, veiled };
     refresh();
     sfx.power();
-    // o do bot só é salvo com o lance que ele já escolheu para jogar em seguida
-    if (game.state.turn === game.player) saveMatch();
     return false;
   }
   const lost = (st) => st.captured.w.length + st.captured.b.length;
-  commitTurn(action.state, { mark: action.mark, label: p.name, power: id, note, capture: lost(action.state) > lost(game.state) });
+  commitTurn(action.state, { mark: action.mark, label: p.name, power: id, note, veiled, capture: lost(action.state) > lost(game.state) });
   return true;
 }
 function executePower(id, action) {
-  if (applyPower(id, action)) { if (!game.over) botTurn(); }
+  const spent = applyPower(id, action);
+  callOut('you', getPower(id), 'Você usou');
+  board.pulse(action.path.filter((x) => typeof x === 'number').map(sqName));
+  if (spent) nextPlayer();
   else if (id === 'coroacao') board.select(sqName(action.path[0])); // já mostra aonde ela vai como dama
 }
 
@@ -976,31 +1198,39 @@ function checkGameOver() {
   const result = gameResult(game.state, game.history.map((h) => h.state));
   if (!result) return;
   const { power } = game.history.at(-1), by = power && !getPower(power).free ? ` com ${getPower(power).name}` : ''; // mate dado por um poder
-  if (result !== 'checkmate') endGame('draw', 'Empate', DRAW_TEXT[result]);
-  else if (game.state.turn !== game.player) endGame('win', 'Vitória', `Xeque-mate${by}! Você venceu o nível ${game.level.name}.`);
-  else endGame('lose', 'Derrota', `Xeque-mate${by}. O bot encontrou o caminho até seu rei.`);
+  const winner = other(game.state.turn);
+  if (result !== 'checkmate') endGame(null, DRAW_TEXT[result]);
+  else if (game.local) endGame(winner, `Xeque-mate${by}! ${wins(winner)}`);
+  else if (winner === game.player) endGame(winner, `Xeque-mate${by}! Você venceu o nível ${game.level.name}.`);
+  else endGame(winner, `Xeque-mate${by}. O bot encontrou o caminho até seu rei.`);
 }
-/** Encerra a partida; o resultado aparece logo depois, para dar tempo de ver o último lance. */
-function endGame(...args) {
+const wins = (color) => `${game.sides[color].name} venceu.`;
+/** "as brancas", "as pretas" */
+const army = (color) => `as ${SIDE_NAME[color].toLowerCase()}`;
+/** Encerra a partida; winner: 'w', 'b' ou null (empate). O resultado aparece logo depois, para dar tempo de ver o último lance. */
+function endGame(winner, text) {
   game.over = true;
+  game.fallen = winner && other(winner); // o rei de quem perdeu tomba
+  if (game.fallen) { board.topple(sqName(kingSq(game.state, game.fallen))); setTimeout(() => sfx.fall(), 420); }
   syncClock();
   renderStatus();
   renderPowerBar();
   renderDraft();
   const token = game.token;
-  setTimeout(() => { if (token === game.token) showResult(...args); }, 700);
+  setTimeout(() => { if (token === game.token) showResult(winner, text); }, 1000);
 }
 
-function showResult(kind, title, text) {
-  const crestPiece = kind === 'win' ? pieceUrl(game.player, 'k') : kind === 'lose' ? pieceUrl(other(game.player), 'k') : pieceUrl('w', 'p');
-  $('#result-crest').innerHTML = `<img src="${crestPiece}" alt="">`;
-  $('#result-eyebrow').textContent = `${game.level.name}${MODES[modeOf(game.state)].tag}${game.clock ? ` · ${game.clock.minutes} min` : ''} · ${plural(Math.ceil((game.history.length - 1) / 2), 'lance', 'lances')}`;
+function showResult(winner, text) {
+  const up = winner ?? game.player, happy = winner && (game.local || winner === game.player); // na partida local, alguém sempre comemora
+  const title = !winner ? 'Empate' : game.local ? `${SIDE_NAME[winner]} vencem` : happy ? 'Vitória' : 'Derrota';
+  $('#result-crest').innerHTML = `<img src="${pieceUrl(up, 'k')}" alt=""><img class="${winner ? 'is-fallen' : ''}" src="${pieceUrl(other(up), 'k')}" alt="">`;
+  $('#result-eyebrow').textContent = `${game.local ? 'Partida local' : game.level.name}${MODES[modeOf(game.state)].tag}${game.clock ? ` · ${game.clock.minutes} min` : ''} · ${plural(Math.ceil((game.history.length - 1) / 2), 'lance', 'lances')}`;
   const t = $('#result-title');
   t.textContent = title;
-  t.className = 'result-title ' + (kind === 'win' ? 'win' : '');
+  t.className = `result-title ${happy ? 'win' : ''}`;
   $('#result-text').textContent = text;
   $('#modal-result').hidden = false;
-  kind === 'win' ? sfx.win() : kind === 'lose' ? sfx.lose() : sfx.click();
+  happy ? sfx.win() : winner ? sfx.lose() : sfx.click();
 }
 
 // ---------------- Painéis ----------------
@@ -1008,10 +1238,10 @@ function renderStatus() {
   const check = myTurn() && inCheck(game.state);
   setStatus(game.over ? 'Partida encerrada'
     : game.thinking ? 'O bot está pensando…'
-      : !myTurn() ? 'Vez do bot'
+      : !myTurn() ? (game.local ? 'Virando o tabuleiro…' : 'Vez do bot')
         : choosing() ? 'Escolha um poder'
         : check ? 'Você está em xeque!'
-          : game.freePower ? 'Agora faça seu lance' : 'Sua vez', check);
+          : game.freePower ? 'Agora faça seu lance' : game.local ? `Vez das ${SIDE_NAME[game.player].toLowerCase()}` : 'Sua vez', check);
 }
 /** O texto aparece no painel e, em telas pequenas, na sua barra (que também avisa quando você está revendo). */
 function setStatus(text, warn = false) {
@@ -1022,6 +1252,8 @@ function setStatus(text, warn = false) {
   }
 }
 
+/** O que houve num turno já jogado, contado para quem está vendo a tela agora. */
+const noteOf = (h) => [canSee(h.by) ? h.note : h.veiled, ...happenings(h.state).filter((n) => !n.effect).map((n) => n.text)].filter(Boolean).join(' · ');
 /** Modo Chaos: o que a sorte deu no fim do turno que levou a este estado. */
 const luckOf = (st) => happenings(st).filter((n) => n.effect);
 /** As duas últimas surpresas, a do seu turno e a do turno do bot. A mais nova fica embaixo. */
@@ -1043,7 +1275,7 @@ function renderMoves() {
   const cell = (ply) => {
     const h = game.history[ply];
     if (!h) return '<span class="m"></span>';
-    const p = h.power && getPower(h.power), title = [h.note, ...luckOf(h.state).map((n) => n.text)].filter(Boolean).join(' · ');
+    const p = h.power && getPower(h.power), title = [noteOf(h), ...luckOf(h.state).map((n) => n.text)].filter(Boolean).join(' · ');
     return `<span class="m${ply === current ? ' current' : ''}${p ? ' m--power' : ''}" data-ply="${ply}" title="${title}">${p ? p.icon : ''}<span>${h.label}</span></span>`;
   };
   let html = '';
@@ -1072,20 +1304,21 @@ addEventListener('resize', scrollMoves); // girar o celular muda a largura da li
 
 const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 function renderCaptured(st) {
-  const me = game.player, bot = other(me);
+  const me = game.player, foe = other(me);
   const material = (c) => st.board.reduce((s, p) => s + (p?.color === c ? VALUE[p.type] : 0), 0);
   const html = (c) => [...st.captured[c]].sort((a, b) => VALUE[b] - VALUE[a])
     .map((t) => `<img src="${pieceUrl(c, t)}" alt="">`).join('');
-  const diff = material(me) - material(bot);
-  // em baixo: peças que o bot perdeu; em cima: peças que você perdeu
-  $('#captured-bottom').innerHTML = html(bot) + (diff > 0 ? `<span class="adv">+${diff}</span>` : '');
+  const diff = material(me) - material(foe);
+  // em baixo: peças que o adversário perdeu; em cima: peças que você perdeu
+  $('#captured-bottom').innerHTML = html(foe) + (diff > 0 ? `<span class="adv">+${diff}</span>` : '');
   $('#captured-top').innerHTML = html(me) + (diff < 0 ? `<span class="adv">+${-diff}</span>` : '');
 }
 
 function renderPowerBar() {
   const mine = game.state.powers[game.player];
   const t = game.targeting;
-  if (game.state.draft && !mine.length) $('#power-bar').innerHTML = '<p class="power-slot">Nenhum poder agora</p>';
+  if (choosing()) $('#power-bar').innerHTML = '<button class="power-slot power-slot--pick" data-open-draft>Escolher um poder</button>';
+  else if (game.state.draft && !mine.length) $('#power-bar').innerHTML = '<p class="power-slot">Nenhum poder agora</p>';
   else $('#power-bar').innerHTML = mine.map(({ id, used }) => {
     const p = getPower(id);
     const usable = myTurn() && powerStatus(game.state, game.player, id).ok;
@@ -1098,15 +1331,15 @@ function renderPowerBar() {
   renderPowerHint();
 }
 
-/** Poderes do bot, sempre à vista na barra dele. */
-function renderBotPowers() {
+/** Poderes do adversário, sempre à vista na barra dele. */
+function renderFoePowers() {
   const st = game.state, foe = other(game.player), locked = lockedTurns(st, foe);
   const banned = st.bans.some((b) => b.color === foe);
   // Vingança ativa: o segredo é a peça, não o prazo. A do modo Chaos aparece mesmo que ele não tenha esse poder
   const secret = Math.max(0, ...st.vengeances.filter((v) => v.color === foe).map((v) => lasting(v.until, st).left));
   const kit = st.powers[foe].map(({ id, used }) => ({ ...getPower(id), used, left: used && getPower(id).secret ? secret : 0 }));
   if (secret && !kit.some((p) => p.left)) kit.push({ ...getPower('vinganca'), left: secret, foe: 'Ele tem uma peça marcada em segredo. Se você a capturar, a sua peça fica congelada no seu turno seguinte.' });
-  $('#bot-powers').innerHTML = kit.map((p) => {
+  $('#foe-powers').innerHTML = kit.map((p) => {
     const when = p.left ? `Em ação por mais ${plural(p.left, 'turno seu', 'turnos seus')}` : p.used ? 'Já usado'
       : locked > 0 ? `Liberado no ${LOCKED_TURNS + 1}º turno dele` : banned ? 'Proibido até o fim do turno dele'
         : picksNext(st, foe) ? 'Será trocado no próximo turno dele' : st.draft ? `Vale por mais ${plural(turnsLeft(st, foe), 'turno dele', 'turnos dele')}` : 'Pode ser usado a qualquer momento';
@@ -1117,14 +1350,15 @@ function renderBotPowers() {
   }).join('');
 }
 
-/** O que acabou de acontecer: o poder que o bot usou e os efeitos que agiram sozinhos. O sorteio do Chaos tem um lugar só dele. */
+/** O que acabou de acontecer: o poder que o outro lado usou e os efeitos que agiram sozinhos. O sorteio do Chaos tem um lugar só dele. */
 function latestNews() {
-  const { botPower } = game, p = botPower && getPower(botPower.id), acted = happenings(game.state).filter((n) => !n.effect);
-  return [p && `O bot usou ${p.name}${botPower.where && ` (${botPower.where})`}. ${p.foe}`, ...acted.map((n) => n.text)].filter(Boolean).join(' ');
+  const { lastPower: last } = game, p = last && last.color !== game.player && getPower(last.id), acted = happenings(game.state).filter((n) => !n.effect);
+  return [p && `O ${rival()} usou ${p.name}${last.where && ` (${last.where})`}. ${p.foe}`, ...acted.map((n) => n.text)].filter(Boolean).join(' ');
 }
 
 /** Modo Draft: até quando vale o poder que você tem e quando vem a próxima escolha. */
 function draftHint(st) {
+  if (choosing()) return 'Escolha um poder para poder jogar.';
   const left = turnsLeft(st, game.player), [slot] = st.powers[game.player];
   if (picksNext(st, game.player)) return 'No seu próximo lance, você escolhe um poder novo.';
   if (slot && !slot.used) return left === 1 ? 'Último lance para usar este poder.' : `Você tem ${left} lances para usar este poder, contando ${st.turn === game.player ? 'este' : 'o próximo'}.`;
@@ -1133,7 +1367,7 @@ function draftHint(st) {
 
 /** Linha de ajuda embaixo dos poderes; hoverId = poder com o mouse em cima. */
 function renderPowerHint(hoverId = null) {
-  const box = $('#power-hint'), t = game.targeting, seen = game.history[game.viewPly], news = game.over ? '' : latestNews();
+  const box = $('#power-hint'), t = game.targeting, seen = game.history[game.viewPly], seenNote = seen && noteOf(seen), news = game.over ? '' : latestNews();
   const locked = lockedTurns(game.state, game.player);
   let quiet = false; // nada importante a dizer
   $('#power-cancel').hidden = !t;
@@ -1143,7 +1377,7 @@ function renderPowerHint(hoverId = null) {
     box.innerHTML = `${p.steps[t.picks.length]}.${t.picks.length ? '' : `<small>${p.desc}</small>`}`;
   } else if (hoverId) box.textContent = getPower(hoverId).desc;
   else if (board.drawing) box.textContent = 'Toque numa casa para pintar ou arraste para fazer uma seta. Para voltar a jogar, toque em Marcar.';
-  else if (seen?.note) box.textContent = seen.note;
+  else if (seenNote) box.textContent = seenNote;
   else if (news && !seen) box.textContent = news;
   else if (game.freePower && myTurn() && !seen) box.textContent = 'Poder ativado. Agora faça seu lance.';
   else {
@@ -1159,14 +1393,15 @@ function renderPowerHint(hoverId = null) {
 $('#power-bar').addEventListener('click', (e) => {
   const b = e.target.closest('[data-use-power]');
   if (b) activatePower(b.dataset.usePower);
+  else if (e.target.closest('[data-open-draft]')) openDraft();
 });
 if (!TOUCH) {
   $('#power-bar').addEventListener('mouseover', (e) => renderPowerHint(e.target.closest('[data-use-power]')?.dataset.usePower));
   $('#power-bar').addEventListener('mouseleave', () => renderPowerHint());
 } else {
-  // tocar num poder do bot abre a explicação dele; tocar de novo, ou em outro lugar, fecha
+  // tocar num poder do adversário abre a explicação dele; tocar de novo, ou em outro lugar, fecha
   const openTip = (tip) => $$('.foe-power').forEach((b) => b.classList.toggle('is-open', b === tip));
-  $('#bot-powers').addEventListener('click', (e) => {
+  $('#foe-powers').addEventListener('click', (e) => {
     const tapped = e.target.closest('.foe-power');
     openTip(tapped?.classList.contains('is-open') ? null : tapped);
   });
@@ -1203,31 +1438,43 @@ $('#btn-draw').addEventListener('click', () => {
   if (game.targeting) cancelPower();
   setDrawing(!board.drawing);
 });
-$('#btn-resume').addEventListener('click', () => resumeGame());
+$('#start-local').addEventListener('click', startLocal);
 $('#start-game').addEventListener('click', async () => {
-  const old = savedMatch();
-  if (old && !(await confirmBox('Começar outra partida?', `A partida em andamento contra o ${botName(getLevel(old.level))} será perdida.`))) return;
+  if (save.name === null && !(await askName())) return;
   startGame();
 });
 $('#btn-flip').addEventListener('click', () => { sfx.click(); board.setOrientation(board.orientation === 'w' ? 'b' : 'w'); });
 $('#btn-resign').addEventListener('click', async () => {
   if (game.over) return;
-  if (!(await confirmBox('Desistir da partida?', 'O bot será declarado vencedor.'))) return;
+  const loser = game.player, winner = other(loser), them = army(loser);
+  if (!(await confirmBox('Desistir da partida?', game.local ? `${them[0].toUpperCase()}${them.slice(1)} desistem, e ${army(winner)} vencem.` : 'O bot será declarado vencedor.'))) return;
   leaveMatch();
-  saveMatch(); // acabou: não fica nada para continuar
+  endGame(winner, game.local ? `${game.sides[loser].name} desistiu. ${wins(winner)}` : 'Você desistiu da partida.');
   refresh();
-  showResult('lose', 'Derrota', 'Você desistiu da partida.');
 });
-// sair não perde a partida: ela continua salva e aparece em "Continuar"
-$('#btn-menu').addEventListener('click', () => { sfx.click(); leaveMatch(); show('menu'); });
+// o empate combinado é regra oficial, mas só entre duas pessoas e depois que cada uma jogou pelo menos um lance
+$('#btn-agree').addEventListener('click', async () => {
+  if (game.over) return;
+  if (game.history.length < 3) { toast('O empate só vale depois que cada lado fizer um lance.'); return; }
+  if (!(await confirmBox('Empatar a partida?', 'Os dois jogadores precisam concordar.', { danger: false }))) return;
+  leaveMatch();
+  endGame(null, 'Os dois jogadores concordaram com o empate.');
+  refresh();
+});
+$('#btn-menu').addEventListener('click', () => { sfx.click(); quitMatch(); });
+/** Sair encerra a partida de vez. Por isso, se ela ainda está valendo, pergunta antes. */
+async function quitMatch() {
+  if (!game.over && !(await confirmBox('Sair da partida?', 'A partida acaba se você sair. Não dá para continuar depois.'))) return;
+  leaveMatch();
+  show('menu');
+}
 function leaveMatch() {
-  saveClock();
   game.over = true;
   game.token++;
   if (game.thinking) bot.stop();
   setThinking(false);
 }
-$('#btn-rematch').addEventListener('click', () => startGame());
+$('#btn-rematch').addEventListener('click', () => (game.local ? startLocal : startGame)());
 $('#btn-review').addEventListener('click', () => { $('#modal-result').hidden = true; });
 $('#btn-result-menu').addEventListener('click', () => { $('#modal-result').hidden = true; show('menu'); });
 

@@ -6,7 +6,7 @@
 // de verdade: assim o bot, ao imaginar lances, também não sabe o que vai sair.
 
 import { POWERS } from './powers.js';
-import { DRAFT_TURNS, other, relRank } from './rules.js';
+import { DRAFT_TURNS, other, relRank, rollsOf } from './rules.js';
 
 export const OPTIONS = 3;
 
@@ -42,7 +42,7 @@ export const draftable = (st) => POWERS.map((p) => p.id).filter((id) => NEEDS[id
 export const botOptions = (ids) => ids.filter((id) => id !== 'portal');
 
 /** Se chegou a hora da escolha, sorteia os poderes. Todos têm a mesma chance. */
-export function deal(st, random = Math.random) {
+export function deal(st, random = rollsOf(st)) {
   if (!st.offer) return st;
   const ids = draftable(st).map((id) => [random(), id]).sort(([a], [b]) => a - b).slice(0, OPTIONS).map(([, id]) => id);
   return { ...st, offer: { ...st.offer, ids } };

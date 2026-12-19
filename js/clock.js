@@ -28,9 +28,6 @@ export class Clock {
 
   /** Está acabando? Um sexto do tempo da partida, no máximo 30 segundos. */
   isLow(color) { return this.read(color) <= Math.min(30000, this.minutes * 10000); }
-
-  /** Para guardar na partida salva. */
-  save() { return { minutes: this.minutes, left: { w: this.read('w'), b: this.read('b') } }; }
 }
 
 /** 600000 → "10:00". Nos últimos 10 segundos mostra também os décimos: "0:09,4". */

@@ -2,7 +2,7 @@
 // O que cada poder FAZ está em power-rules.js, com o mesmo id.
 //
 // free:  true = não gasta o turno (usa o poder e depois ainda faz um lance normal)
-// desc:  texto para quem usa (seus poderes); foe: o mesmo poder visto por quem joga contra (poderes do bot)
+// desc:  texto para quem usa (seus poderes); foe: o mesmo poder visto por quem joga contra (poderes do adversário)
 // steps: instrução mostrada a cada escolha do jogador
 // none:  por que o poder está apagado, quando "nenhum alvo válido" não explica bem
 // secret: o adversário só fica sabendo que o poder foi usado, não em que peça
@@ -73,7 +73,7 @@ export const POWERS = [
   },
   {
     id: 'rastro', name: 'Rastro', cost: 2, free: false,
-    desc: 'Uma torre ou bispo seu faz um lance normal, que pode capturar, e deixa uma muralha na casa de onde saiu até o fim do próximo turno do bot. Não vale se a peça estiver ao lado do rei inimigo.',
+    desc: 'Uma torre ou bispo seu faz um lance normal, que pode capturar, e deixa uma muralha na casa de onde saiu até o fim do próximo turno do adversário. Não vale se a peça estiver ao lado do rei inimigo.',
     foe: 'Uma torre ou bispo dele faz um lance e deixa uma muralha na casa de onde saiu, durante o seu próximo turno.',
     steps: ['Escolha uma torre ou bispo', 'Escolha o destino'],
     icon: svg('<path d="M3 7h7v10H3zM3 12h7M6.5 7v5M13.5 12H21M18 8.5l3.5 3.5-3.5 3.5"/>'),
@@ -87,44 +87,44 @@ export const POWERS = [
   },
   {
     id: 'trincheira', name: 'Trincheira', cost: 2, free: true,
-    desc: 'Um peão seu fica imune a captura por 2 turnos do bot, mas não pode se mover nesse tempo. Ele continua atacando as casas.',
+    desc: 'Um peão seu fica imune a captura por 2 turnos do adversário, mas não pode se mover nesse tempo. Ele continua atacando as casas.',
     foe: 'Um peão dele fica imune a captura por 2 turnos seus, mas preso no lugar.',
     steps: ['Escolha um peão'],
     icon: svg('<path d="M3 19h18M4 15h4v4M16 19v-4h4M8 15l2-3h4l2 3"/><circle cx="12" cy="7" r="2.2"/>'),
   },
   {
     id: 'proibicao', name: 'Proibição', cost: 2, free: true,
-    desc: 'O bot não pode usar nenhum poder no próximo turno dele. Só serve contra o bot com poderes.',
+    desc: 'O adversário não pode usar nenhum poder no próximo turno dele. Só serve se ele tiver poderes para usar.',
     foe: 'Você não pode usar nenhum poder no seu próximo turno.',
     steps: [],
-    none: 'O bot não tem mais nenhum poder para usar.',
+    none: 'O adversário não tem mais nenhum poder para usar.',
     icon: svg('<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>'),
   },
   {
     id: 'marca', name: 'Marca do Caçador', cost: 2, free: true,
-    desc: 'Uma peça inimiga (menos o rei) não pode receber Escudo nem Trincheira nos próximos 3 turnos do bot. Não tira a proteção que ela já tiver. Só serve se o bot tiver um desses dois poderes.',
+    desc: 'Uma peça inimiga (menos o rei) não pode receber Escudo nem Trincheira nos próximos 3 turnos do adversário. Não tira a proteção que ela já tiver. Só serve se ele tiver um desses dois poderes.',
     foe: 'Uma peça sua (menos o rei) não pode receber Escudo nem Trincheira nos seus próximos 3 turnos.',
     steps: ['Escolha a peça inimiga'],
-    none: 'O bot não tem Escudo nem Trincheira para usar.',
+    none: 'O adversário não tem Escudo nem Trincheira para usar.',
     icon: svg('<circle cx="12" cy="12" r="6.5"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/>'),
   },
   {
     id: 'vinganca', name: 'Vingança', cost: 2, free: true, secret: true,
-    desc: 'Marca em segredo uma peça sua (menos o rei) por 2 turnos do bot. Se ela for capturada, a peça que a capturou fica congelada no próximo turno dele.',
+    desc: 'Marca em segredo uma peça sua (menos o rei) por 2 turnos do adversário. Se ela for capturada, a peça que a capturou fica congelada no próximo turno dele.',
     foe: 'Ele marca em segredo uma peça dele, por 2 turnos seus. Se você a capturar, a sua peça fica congelada no seu turno seguinte.',
     steps: ['Escolha a peça que será vingada'],
     icon: svg('<path d="M12 2.5l2.5 4.5v7h-5V7zM6.5 14h11M12 14v5.5M10 20.5h4"/>'),
   },
   {
     id: 'muralha', name: 'Muralha', cost: 2, free: false,
-    desc: 'Ergue um obstáculo numa casa vazia por 2 turnos do bot. Ninguém passa, para nela ou ataca através dela. Não pode ficar ao lado do rei inimigo.',
+    desc: 'Ergue um obstáculo numa casa vazia por 2 turnos do adversário. Ninguém passa, para nela ou ataca através dela. Não pode ficar ao lado do rei inimigo.',
     foe: 'Ele ergue um obstáculo numa casa vazia por 2 turnos seus. Ninguém passa nem ataca através dele.',
     steps: ['Escolha uma casa vazia'],
     icon: svg('<path d="M3 5h18v14H3zM3 9.7h18M3 14.3h18M9 5v4.7M15 5v4.7M6 9.7v4.6M12 9.7v4.6M18 9.7v4.6M9 14.3V19M15 14.3V19"/>'),
   },
   {
     id: 'bomba', name: 'Bomba-Relógio', cost: 2, free: false,
-    desc: 'Prende uma bomba num peão inimigo. No fim do 3º turno do bot, o peão explode. Se ele for promovido antes, a bomba some.',
+    desc: 'Prende uma bomba num peão inimigo. No fim do 3º turno do adversário, o peão explode. Se ele for promovido antes, a bomba some.',
     foe: 'Ele prende uma bomba num peão seu, que explode no fim do seu 3º turno. Escudo ou Trincheira nessa hora salvam o peão.',
     steps: ['Escolha um peão inimigo'],
     icon: svg('<circle cx="10.5" cy="14" r="7"/><path d="M15.5 9l2-2M17.5 7c.5-2 2-2.8 3.5-2.2M10.5 10v4l2.5 1.5"/>'),
@@ -187,21 +187,21 @@ export const POWERS = [
   },
   {
     id: 'escudo', name: 'Escudo', cost: 3, free: true,
-    desc: 'Uma peça sua (menos rei e dama) não pode ser capturada no próximo turno do bot. Se ela der xeque, o escudo quebra.',
+    desc: 'Uma peça sua (menos rei e dama) não pode ser capturada no próximo turno do adversário. Se ela der xeque, o escudo quebra.',
     foe: 'Uma peça dele (menos rei e dama) não pode ser capturada no seu próximo turno.',
     steps: ['Escolha a peça a proteger'],
     icon: svg('<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>'),
   },
   {
     id: 'guardacostas', name: 'Guarda-Costas', cost: 3, free: true,
-    desc: 'Um peão seu protege uma peça encostada nele (menos o rei) no próximo turno do bot. Se ela for capturada, o peão cai no lugar dela, e ela vai para a casa do peão.',
+    desc: 'Um peão seu protege uma peça encostada nele (menos o rei) no próximo turno do adversário. Se ela for capturada, o peão cai no lugar dela, e ela vai para a casa do peão.',
     foe: 'Um peão dele protege uma peça encostada nele no seu próximo turno. Se você a capturar, leva só o peão, e a peça vai para a casa dele.',
     steps: ['Escolha a peça a proteger', 'Escolha o peão que a protege'],
     icon: svg('<circle cx="8.5" cy="6.5" r="3.2"/><path d="M2.5 20c0-4.5 2.5-7 6-7 1 0 2 .2 2.8.7"/><path d="M17 10.5l4.5 1.6V16c0 2.7-2 4.4-4.5 5.2-2.5-.8-4.5-2.5-4.5-5.2v-3.9z"/>'),
   },
   {
     id: 'portal', name: 'Portal', cost: 3, free: false,
-    desc: 'Abre dois portais em casas vazias, por 4 turnos do bot. Uma peça sua (menos o rei) que estiver num deles pode ir direto para o outro, se ele estiver vazio. O bot não pode usá-los.',
+    desc: 'Abre dois portais em casas vazias, por 4 turnos do adversário. Uma peça sua (menos o rei) que estiver num deles pode ir direto para o outro, se ele estiver vazio. O adversário não pode usá-los.',
     foe: 'Ele abre dois portais por 4 turnos seus. Uma peça dele que estiver num deles pode ir direto para o outro.',
     steps: ['Escolha a casa do primeiro portal', 'Escolha a casa do segundo portal'],
     icon: svg('<ellipse cx="5.5" cy="12" rx="3" ry="8"/><ellipse cx="18.5" cy="12" rx="3" ry="8"/><path d="M10.5 12h3"/>'),
@@ -215,7 +215,7 @@ export const POWERS = [
   },
   {
     id: 'congelar', name: 'Congelar', cost: 4, free: true,
-    desc: 'Uma peça inimiga (menos rei e dama) não pode se mover no próximo turno do bot. Ela continua atacando. Não pode deixar o bot sem lances.',
+    desc: 'Uma peça inimiga (menos rei e dama) não pode se mover no próximo turno do adversário. Ela continua atacando. Não pode deixá-lo sem lances.',
     foe: 'Uma peça sua (menos rei e dama) não pode se mover no seu próximo turno.',
     steps: ['Escolha a peça inimiga'],
     icon: svg('<path d="M12 2v20M4.9 6.5l14.2 11M19.1 6.5L4.9 17.5"/><path d="M9 4l3 2 3-2M9 20l3-2 3 2"/>'),

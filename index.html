@@ -5,12 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0a0b0f">
   <title>Xadrez Arcano</title>
-  <meta name="claude:search" content="Jogo de xadrez para um jogador contra o Stockfish, em português. Você equipa poderes, como congelar uma peça ou erguer uma muralha, escolhe o nível do bot e joga no celular ou no computador. Visual escuro com detalhes dourados. Também conhecido como xadrez com poderes, chess game with powers.">
+  <meta name="claude:search" content="Jogo de xadrez em português, contra o Stockfish ou com um amigo no mesmo aparelho. Você equipa poderes, como congelar uma peça ou erguer uma muralha, e joga no celular ou no computador. Visual escuro com detalhes dourados. Também conhecido como xadrez com poderes, chess game with powers.">
   <link rel="icon" href="assets/pieces/wN.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/scenes.css">
+  <link rel="stylesheet" href="css/play.css">
 </head>
 <body>
   <!-- Fundo animado -->
@@ -37,13 +39,9 @@
       <p class="tagline">O jogo clássico, com segredos guardados na manga.</p>
 
       <nav class="menu__nav">
-        <button class="menu-btn menu-btn--primary" id="btn-resume" hidden>
-          <span class="menu-btn__label">Continuar</span>
-          <span class="menu-btn__hint" id="resume-hint"></span>
-        </button>
-        <button class="menu-btn menu-btn--primary" id="btn-play" data-goto="setup">
+        <button class="menu-btn menu-btn--primary" id="btn-play" data-goto="play">
           <span class="menu-btn__label">Jogar</span>
-          <span class="menu-btn__hint">Enfrente o Stockfish</span>
+          <span class="menu-btn__hint">Com um amigo ou o bot</span>
         </button>
         <button class="menu-btn" data-goto="inventory">
           <span class="menu-btn__label">Inventário</span>
@@ -51,7 +49,7 @@
         </button>
         <button class="menu-btn" data-goto="options">
           <span class="menu-btn__label">Opções</span>
-          <span class="menu-btn__hint">Som e tabuleiro</span>
+          <span class="menu-btn__hint">Nome, som e tabuleiro</span>
         </button>
       </nav>
 
@@ -60,19 +58,167 @@
     <footer class="credits">Motor: Stockfish 19 (GPLv3) · Peças: cburnett (CC BY-SA 3.0)</footer>
   </section>
 
-  <!-- ===================== NOVA PARTIDA, PASSO 1: ADVERSÁRIO ===================== -->
+  <!-- ===================== JOGAR: COM QUEM? ===================== -->
+  <section class="screen" id="screen-play" data-screen="play">
+    <header class="screen__head">
+      <button class="back-btn" data-back aria-label="Voltar">←</button>
+      <h2 class="screen__title">Como você quer jogar?</h2>
+    </header>
+    <div class="ways">
+      <button class="way way--online" data-goto="online">
+        <span class="way__art"><img src="assets/pieces/wK.svg" alt=""><img src="assets/pieces/bK.svg" alt=""></span>
+        <span class="way__text"><strong>Multiplayer</strong><small>Crie uma sala ou entre na de um amigo com um código curto.</small></span>
+      </button>
+      <button class="way way--bot" data-goto="setup">
+        <span class="way__art"><img src="assets/pieces/wN.svg" alt=""></span>
+        <span class="way__text"><strong>Treino com bot</strong><small>Enfrente o Stockfish, do nível Aprendiz à força máxima.</small></span>
+      </button>
+      <button class="way way--local" data-goto="local">
+        <span class="way__art"><img src="assets/pieces/bP.svg" alt=""><img src="assets/pieces/wP.svg" alt=""></span>
+        <span class="way__text"><strong>Local</strong><small>Dois jogadores no mesmo aparelho. O tabuleiro vira a cada lance.</small></span>
+      </button>
+    </div>
+  </section>
+
+  <!-- ===================== PARTIDA LOCAL ===================== -->
+  <section class="screen" id="screen-local" data-screen="local">
+    <header class="screen__head">
+      <button class="back-btn" data-back aria-label="Voltar">←</button>
+      <h2 class="screen__title">Partida local</h2>
+    </header>
+
+    <div class="rules">
+      <div class="setup-block">
+        <p class="eyebrow">Modo de jogo <button class="link-btn link-btn--chaos" data-effects>ver efeitos do Chaos</button></p>
+        <div class="segmented" data-pick="mode" role="radiogroup" aria-label="Modo de jogo"></div>
+      </div>
+      <div class="setup-block">
+        <p class="eyebrow">Tempo do relógio</p>
+        <div class="segmented" data-pick="minutes" role="radiogroup" aria-label="Tempo do relógio"></div>
+      </div>
+      <p class="choices__note" data-note="mode"></p>
+    </div>
+
+    <div class="inventory">
+      <div class="inventory__main">
+        <div class="corners">
+          <section class="corner is-w" data-corner="w">
+            <img class="corner__king" src="assets/pieces/wK.svg" alt="">
+            <div class="corner__id">
+              <input type="text" class="name-input" maxlength="16" placeholder="Jogador 1" aria-label="Nome de quem joga com as brancas" autocomplete="off" spellcheck="false">
+              <button class="corner__pick">Escolher poderes</button>
+            </div>
+            <div class="corner__kit">
+              <p><strong data-left>8</strong> <span>pontos livres</span></p>
+              <div class="budget__meter" data-meter aria-hidden="true"></div>
+              <div class="loadout" aria-label="Poderes das brancas"></div>
+            </div>
+          </section>
+          <section class="corner is-b" data-corner="b">
+            <img class="corner__king" src="assets/pieces/bK.svg" alt="">
+            <div class="corner__id">
+              <input type="text" class="name-input" maxlength="16" placeholder="Jogador 2" aria-label="Nome de quem joga com as pretas" autocomplete="off" spellcheck="false">
+              <button class="corner__pick">Escolher poderes</button>
+            </div>
+            <div class="corner__kit">
+              <p><strong data-left>8</strong> <span>pontos livres</span></p>
+              <div class="budget__meter" data-meter aria-hidden="true"></div>
+              <div class="loadout" aria-label="Poderes das pretas"></div>
+            </div>
+          </section>
+          <button class="corners__swap" id="local-swap" title="Trocar os lados" aria-label="Trocar os lados"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4"/></svg></button>
+        </div>
+        <p class="inventory__help"><strong id="local-who"></strong> Até 8 pontos para cada lado. Os dois podem levar os mesmos poderes, e cada um vale uma vez por partida, a partir do 6º turno.</p>
+        <div class="power-grid"></div>
+      </div>
+      <aside class="power-detail"></aside>
+      <div class="sheet-shade" data-close-detail></div>
+    </div>
+    <div class="start-bar"><button class="cta" id="start-local">Começar partida</button></div>
+  </section>
+
+  <!-- ===================== MULTIPLAYER: ENTRAR OU CRIAR ===================== -->
+  <section class="screen" id="screen-online" data-screen="online">
+    <header class="screen__head">
+      <button class="back-btn" data-back aria-label="Voltar">←</button>
+      <h2 class="screen__title">Jogue com um amigo</h2>
+    </header>
+    <div class="rooms">
+      <section class="rooms__half rooms__half--new">
+        <div>
+          <h3>Criar uma sala</h3>
+          <p>Você escolhe o modo e o tempo, e recebe um código para mandar ao seu amigo.</p>
+          <button class="cta" id="room-new">Criar sala</button>
+        </div>
+      </section>
+      <section class="rooms__half rooms__half--join">
+        <form id="form-join">
+          <h3>Entrar numa sala</h3>
+          <p>Digite o código que seu amigo mandou.</p>
+          <div class="code">
+            <div class="code__tiles" id="join-tiles" aria-hidden="true"></div>
+            <input type="text" id="join-code" aria-label="Código da sala, 5 letras ou números" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
+          </div>
+          <button class="cta" type="submit" disabled>Entrar</button>
+          <p class="rooms__note" id="join-note" role="status"></p>
+        </form>
+      </section>
+      <div class="rooms__or" aria-hidden="true"><b>ou</b></div>
+    </div>
+  </section>
+
+  <!-- ===================== MULTIPLAYER: A SALA CRIADA ===================== -->
+  <section class="screen" id="screen-room" data-screen="room">
+    <header class="screen__head">
+      <button class="back-btn" data-back aria-label="Fechar a sala">←</button>
+      <h2 class="screen__title">Sua sala</h2>
+    </header>
+    <div class="room">
+      <section class="room__invite">
+        <p>Mande este código para o seu amigo:</p>
+        <div class="code__tiles code__tiles--big" id="room-code" role="img"></div>
+        <button class="ghost-btn" id="room-copy">Copiar código</button>
+        <ul class="seats">
+          <li><img src="assets/pieces/wK.svg" alt=""><span id="room-you"></span><small>Na sala</small></li>
+          <li class="is-empty"><img src="assets/pieces/bK.svg" alt=""><span>Seu amigo</span><small>Esperando entrar</small></li>
+        </ul>
+        <p class="room__soon">As salas ainda não estão ligadas à internet. Por enquanto, ninguém consegue entrar com este código.</p>
+      </section>
+      <section class="room__rules">
+        <div class="setup-block">
+          <p class="eyebrow">Modo de jogo <button class="link-btn link-btn--chaos" data-effects>ver efeitos do Chaos</button></p>
+          <div class="segmented" data-pick="mode" role="radiogroup" aria-label="Modo de jogo"></div>
+          <p class="choices__note" data-note="mode"></p>
+        </div>
+        <div class="setup-block">
+          <p class="eyebrow">Tempo do relógio</p>
+          <div class="segmented" data-pick="minutes" role="radiogroup" aria-label="Tempo do relógio"></div>
+        </div>
+        <div class="setup-block">
+          <p class="eyebrow">Jogar com</p>
+          <div class="segmented" data-pick="color" role="radiogroup" aria-label="Cor"></div>
+        </div>
+        <div class="setup-block setup-block--powers">
+          <p class="eyebrow">Seus poderes <button class="link-btn" data-goto="inventory">editar</button></p>
+          <div class="mini-loadout" id="room-loadout"></div>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <!-- ===================== TREINO COM BOT, PASSO 1: ADVERSÁRIO ===================== -->
   <section class="screen" id="screen-setup" data-screen="setup">
     <header class="screen__head">
       <button class="back-btn" data-back aria-label="Voltar">←</button>
       <div>
-        <p class="eyebrow">Nova partida</p>
+        <p class="eyebrow">Treino com bot</p>
         <h2 class="screen__title">Escolha seu oponente</h2>
       </div>
     </header>
     <div class="levels" id="levels" role="radiogroup" aria-label="Dificuldade"></div>
   </section>
 
-  <!-- ===================== NOVA PARTIDA, PASSO 2: MODO E TEMPO ===================== -->
+  <!-- ===================== TREINO COM BOT, PASSO 2: MODO E TEMPO ===================== -->
   <section class="screen" id="screen-match" data-screen="match">
     <header class="screen__head">
       <button class="back-btn" data-back aria-label="Voltar">←</button>
@@ -84,27 +230,14 @@
 
     <div class="choices">
       <section>
-        <p class="eyebrow">Modo de jogo <button class="link-btn" id="btn-effects">ver efeitos do Chaos</button></p>
-        <div class="choices__row" id="mode-picker" role="radiogroup" aria-label="Modo de jogo">
-          <button class="choice" data-mode="classic" role="radio">
-            <strong><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8l4 4 4-7 4 7 4-4-2 11H6z"/></svg> Clássico</strong>
-            <small>Com os poderes que cada lado trouxer.</small>
-          </button>
-          <button class="choice" data-mode="chaos" role="radio">
-            <strong><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12c0-1.7 2.6-1.7 2.9.3.4 2.6-2.4 4.4-5 3.6-3.4-1-4.4-5-2.5-7.9C9.7 4.6 14.7 4.2 17.7 6.9c3.7 3.4 3.3 9.3-.3 12.6"/></svg> Chaos</strong>
-            <small>Sem poderes. A cada turno, a sorte dá um efeito a uma peça.</small>
-          </button>
-          <button class="choice" data-mode="draft" role="radio">
-            <strong><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5h7v14h-7zM5.5 7.5L2.5 8.5l2.5 9M18.5 7.5l3 1-2.5 9"/></svg> Draft</strong>
-            <small>A cada 3 lances, cada lado escolhe 1 de 3 poderes sorteados.</small>
-          </button>
-        </div>
-        <p class="choices__note" id="mode-note"></p>
+        <p class="eyebrow">Modo de jogo <button class="link-btn link-btn--chaos" data-effects>ver efeitos do Chaos</button></p>
+        <div class="choices__row" data-pick="mode" role="radiogroup" aria-label="Modo de jogo"></div>
+        <p class="choices__note" data-note="mode"></p>
       </section>
       <section>
         <p class="eyebrow">Tempo do relógio</p>
-        <div class="choices__row" id="time-picker" role="radiogroup" aria-label="Tempo do relógio"></div>
-        <p class="choices__note" id="time-note"></p>
+        <div class="choices__row" data-pick="minutes" role="radiogroup" aria-label="Tempo do relógio"></div>
+        <p class="choices__note" data-note="minutes"></p>
       </section>
     </div>
 
@@ -112,11 +245,7 @@
       <div class="setup-blocks">
         <div class="setup-block">
           <p class="eyebrow">Jogar com</p>
-          <div class="segmented" id="color-picker" role="radiogroup" aria-label="Cor">
-            <button data-color="w" role="radio"><img src="assets/pieces/wK.svg" alt=""> Brancas</button>
-            <button data-color="random" role="radio"><span class="half-king"><img src="assets/pieces/wK.svg" alt=""><img src="assets/pieces/bK.svg" alt=""></span> Sorteio</button>
-            <button data-color="b" role="radio"><img src="assets/pieces/bK.svg" alt=""> Pretas</button>
-          </div>
+          <div class="segmented" data-pick="color" role="radiogroup" aria-label="Cor"></div>
         </div>
         <div class="setup-block setup-block--powers">
           <p class="eyebrow">Seus poderes <button class="link-btn" data-goto="inventory">editar</button></p>
@@ -148,15 +277,15 @@
       <div class="inventory__main">
         <div class="budget">
           <div class="budget__head">
-            <span><strong id="points-left">8</strong> pontos livres</span>
-            <div class="budget__meter" id="points-meter" aria-hidden="true"></div>
+            <span><strong data-left>8</strong> pontos livres</span>
+            <div class="budget__meter" data-meter aria-hidden="true"></div>
           </div>
-          <div class="loadout" id="loadout" aria-label="Poderes equipados"></div>
+          <div class="loadout" aria-label="Poderes equipados"></div>
         </div>
         <p class="inventory__help">Monte seu conjunto com até 8 pontos. Cada poder vale uma vez por partida, a partir do seu 6º turno.</p>
-        <div class="power-grid" id="power-grid"></div>
+        <div class="power-grid"></div>
       </div>
-      <aside class="power-detail" id="power-detail"></aside>
+      <aside class="power-detail"></aside>
       <div class="sheet-shade" data-close-detail></div>
     </div>
   </section>
@@ -171,6 +300,10 @@
       </div>
     </header>
     <div class="options">
+      <label class="option">
+        <span><strong>Seu nome</strong><small>Aparece na tela de batalha e na partida</small></span>
+        <input type="text" id="opt-name" class="name-input" maxlength="16" placeholder="Você" autocomplete="off" spellcheck="false">
+      </label>
       <label class="option">
         <span><strong>Efeitos sonoros</strong><small>Sons de lance, captura e xeque</small></span>
         <input type="checkbox" id="opt-sound" class="toggle">
@@ -195,15 +328,15 @@
     <div class="game">
       <div class="game__board-col">
         <div class="player-bar" id="bar-top">
-          <div class="avatar avatar--bot" id="bot-avatar"></div>
+          <div class="avatar avatar--bot" id="foe-avatar"></div>
           <div class="player-bar__info">
-            <strong id="bot-name">Stockfish</strong>
-            <span id="bot-sub">Nível</span>
+            <strong id="foe-name"></strong>
+            <span id="foe-sub"></span>
           </div>
-          <div class="foe-powers" id="bot-powers" aria-label="Poderes do bot"></div>
+          <div class="foe-powers" id="foe-powers" aria-label="Poderes do adversário"></div>
           <div class="thinking" id="thinking"><i></i><i></i><i></i></div>
           <div class="captured" id="captured-top"></div>
-          <div class="clock" id="clock-top" role="timer" aria-label="Tempo do bot" hidden></div>
+          <div class="clock" id="clock-top" role="timer" aria-label="Tempo do adversário" hidden></div>
         </div>
 
         <div class="board-wrap">
@@ -212,13 +345,14 @@
             <div class="board__pieces" id="pieces"></div>
             <svg class="board__arrows" id="arrows" viewBox="0 0 8 8" aria-hidden="true"></svg>
           </div>
-          <div class="power-call" id="power-call" role="status" aria-live="polite"></div>
+          <div class="power-call" id="call-foe" role="status" aria-live="polite"></div>
+          <div class="power-call" id="call-you" role="status" aria-live="polite"></div>
         </div>
 
         <div class="player-bar" id="bar-bottom">
-          <div class="avatar avatar--you">Você</div>
+          <div class="avatar avatar--you" id="you-avatar"></div>
           <div class="player-bar__info">
-            <strong>Você</strong>
+            <strong id="you-name">Você</strong>
             <span id="you-sub">Brancas</span>
           </div>
           <p class="status status--mini"></p>
@@ -231,11 +365,11 @@
         <div class="panel panel--status">
           <div class="panel__head panel__head--row">
             <span class="eyebrow">Status</span>
-            <button class="chaos-tag" id="chaos-tag" title="Ver os efeitos"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12c0-1.7 2.6-1.7 2.9.3.4 2.6-2.4 4.4-5 3.6-3.4-1-4.4-5-2.5-7.9C9.7 4.6 14.7 4.2 17.7 6.9c3.7 3.4 3.3 9.3-.3 12.6"/></svg> Chaos</button>
+            <button class="chaos-tag" data-effects title="Ver os efeitos"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12c0-1.7 2.6-1.7 2.9.3.4 2.6-2.4 4.4-5 3.6-3.4-1-4.4-5-2.5-7.9C9.7 4.6 14.7 4.2 17.7 6.9c3.7 3.4 3.3 9.3-.3 12.6"/></svg> Chaos</button>
             <span class="draft-tag"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5h7v14h-7zM5.5 7.5L2.5 8.5l2.5 9M18.5 7.5l3 1-2.5 9"/></svg> Draft</span>
           </div>
           <p class="status">Sua vez</p>
-          <ul class="luck" id="luck" aria-live="polite" aria-label="O que a sorte deu" title="Ver os efeitos"></ul>
+          <ul class="luck" id="luck" data-effects aria-live="polite" aria-label="O que a sorte deu" title="Ver os efeitos"></ul>
         </div>
 
         <div class="panel panel--powers">
@@ -246,17 +380,6 @@
             <button class="power-cancel" id="power-cancel" title="Cancelar (Esc)" hidden>Cancelar</button>
           </div>
         </div>
-
-        <!-- modo Draft: a escolha do poder, por cima dos painéis (o tabuleiro fica sempre à vista) -->
-        <section class="draft" id="draft" aria-label="Escolha um poder" hidden>
-          <header class="draft__head">
-            <p class="eyebrow">Draft</p>
-            <h3>Escolha um poder</h3>
-            <p id="draft-note"></p>
-          </header>
-          <div class="draft__options" id="draft-options"></div>
-          <p class="draft__desc" id="draft-desc"></p>
-        </section>
 
         <div class="panel panel--grow">
           <div class="panel__head panel__head--row">
@@ -275,12 +398,38 @@
         <div class="game__actions">
           <button class="ghost-btn" id="btn-draw" aria-pressed="false"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4.5L16.5 4l3.5 3.5L8.5 19z"/></svg> Marcar</button>
           <button class="ghost-btn" id="btn-flip" title="Virar tabuleiro"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4"/></svg> Virar</button>
+          <button class="ghost-btn" id="btn-agree" title="Empate combinado"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14"/></svg> Empate</button>
           <button class="ghost-btn" id="btn-resign"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V4h12l-3 4.5 3 4.5H6"/></svg> Desistir</button>
           <button class="ghost-btn" id="btn-menu"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg> Menu</button>
         </div>
       </aside>
     </div>
+
+    <!-- modo Draft: as três cartas, por cima da partida -->
+    <section class="draft" id="draft" role="dialog" aria-label="Escolha um poder" hidden>
+      <header class="draft__head">
+        <h3>Escolha um poder</h3>
+        <p id="draft-note"></p>
+      </header>
+      <div class="draft__cards" id="draft-cards"></div>
+      <footer class="draft__foot">
+        <div class="clock" id="clock-draft" role="timer" aria-label="Seu tempo" hidden></div>
+        <button class="ghost-btn" id="btn-peek">Ver tabuleiro</button>
+      </footer>
+    </section>
   </section>
+
+  <!-- ===================== TELA DE BATALHA ===================== -->
+  <div class="duel" id="duel" role="dialog" aria-modal="true" hidden>
+    <div class="duel__stage">
+      <div id="duel-foe" data-side="foe"></div>
+      <div id="duel-you" data-side="you"></div>
+      <div class="duel__seam"></div>
+      <div class="duel__flash"></div>
+      <div class="duel__vs" aria-hidden="true"><b>VS</b></div>
+    </div>
+    <div class="duel__foot"><span id="duel-label"></span><button id="duel-go"><b>Começar</b></button></div>
+  </div>
 
   <!-- ===================== MODAIS ===================== -->
   <div class="modal" id="modal-promo" hidden>
@@ -323,6 +472,20 @@
         </section>
       </div>
       <button class="ghost-btn" data-close-effects>Fechar</button>
+    </div>
+  </div>
+
+  <div class="modal" id="modal-name" hidden>
+    <div class="modal__card modal__card--slim">
+      <h3>Como você se chama?</h3>
+      <p class="result-text">Seu nome aparece na tela de batalha. Dá para mudar depois em Opções.</p>
+      <form id="form-name">
+        <input type="text" id="first-name" class="name-input" maxlength="16" placeholder="Seu nome" aria-label="Seu nome" autocomplete="off" spellcheck="false">
+        <div class="modal__actions">
+          <button class="cta" type="submit">Continuar</button>
+          <button class="ghost-btn" type="button" id="name-skip">Jogar sem nome</button>
+        </div>
+      </form>
     </div>
   </div>
 

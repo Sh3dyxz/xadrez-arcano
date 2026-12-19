@@ -1,7 +1,7 @@
 // Abra http://localhost:8777/testes/index.html com o jogo rodando para conferir as regras.
 // Para rodar só alguns: ?so=Portal|Bomba (pedaços do nome, separados por |)
 import {
-  fromFen, newGame, legalMoves, play, endTurn, sqIdx, sqName, toUci, toSan, toFen, inCheck, isAttacked, kingSq, gameResult, engineView, isPlain, lurks, hasMoves, hideSecrets, other, relRank, canStillMate, NO_EFFECTS,
+  fromFen, newGame, legalMoves, play, endTurn, sqIdx, sqName, toUci, toSan, toFen, inCheck, isAttacked, kingSq, gameResult, engineView, isPlain, lurks, hasMoves, hideSecrets, other, relRank, canStillMate, rollsOf,
 } from '../js/rules.js';
 import { Clock, TIMES, clockText, turnBudget } from '../js/clock.js';
 import { powerActions, powerStatus } from '../js/power-rules.js';
@@ -9,6 +9,8 @@ import { POWERS, MAX_POINTS, totalCost } from '../js/powers.js';
 import { EFFECTS, getEffect, effectOf } from '../js/effects.js';
 import { LUCK, luckyDraws, stir } from '../js/chaos.js';
 import { OPTIONS, draftable, deal, pick, picksNext, turnsLeft } from '../js/draft.js';
+import { findPower, findMove, closeTurn, replay } from '../js/turns.js';
+import { CODE_LENGTH, newCode, cleanCode } from '../js/rooms.js';
 import { Engine, EnginePool } from '../js/engine.js';
 import { Brain, priceOf } from '../js/brain.js';
 import { pickBotKit, holdValue } from '../js/power-values.js';
@@ -57,9 +59,8 @@ await test('relógio: só corre o tempo de quem está na vez', () => {
   c.run('w'); t += 500; eq(both(), [177000, 180000], 'mandar andar de novo não devolve tempo:');
   c.run('b'); t += 1000; eq(both(), [177000, 179000]);
   c.run(null); t += 60000; eq(both(), [177000, 179000], 'pausado:');
-  const { minutes, left } = JSON.parse(JSON.stringify(c.save())), d = new Clock(minutes, left, () => t);
-  d.run('b'); t += 149000; eq([d.read('w'), d.read('b'), d.isLow('b'), d.isLow('w')], [177000, 30000, true, false], 'guardado e aberto de novo:');
-  t += 99000; eq(d.read('b'), 0, 'não passa de zero:');
+  c.run('b'); t += 149000; eq([...both(), c.isLow('b'), c.isLow('w')], [177000, 30000, true, false], 'pouco tempo:');
+  t += 99000; eq(c.read('b'), 0, 'não passa de zero:');
   eq(TIMES, [0, 10, 3, 1]);
   eq(new Clock(1, { w: 10000, b: 10001 }).isLow('w'), true); eq(new Clock(1, { w: 10000, b: 10001 }).isLow('b'), false);
 });
@@ -517,7 +518,7 @@ await test('Chaos: a sorte nunca termina a partida', () => {
   }
   yes(turns > 1500 && idle < turns / 50, `${turns} turnos, ${idle} sem sorteio`);
 });
-await test('Chaos: lances e poderes mantêm o modo, e a partida salva volta igual', () => {
+await test('Chaos: lances e poderes mantêm o modo, e a posição passa inteira por um recado de texto', () => {
   let s = stir(mv(chaotic(at('r3k2r/pppq1ppp/2npbn2/4p3/2B1P3/2NPBN2/PPPQ1PPP/R3K2R w KQkq - 0 8')), 'a2a3'), dice(3));
   for (const effect of LUCK) s = luckyDraws(s, effect)[0].state; // todos os efeitos de uma vez
   const back = JSON.parse(JSON.stringify(s)); eq([back.chaos, ucis(back), marks(back)], [true, ucis(s), marks(s)]);
@@ -588,7 +589,7 @@ await test('Draft: todo poder que já pode ser usado pode ser sorteado', () => {
     }
   }
 });
-await test('Draft: partida salva no meio da escolha não sorteia de novo', () => {
+await test('Draft: no meio da escolha, a posição passa inteira por um recado de texto', () => {
   const s = deal(due()), back = JSON.parse(JSON.stringify(s));
   eq([back.offer, back.draft, back.powers], [s.offer, true, s.powers]); eq(held(pick(back, back.offer.ids[2]))[0], s.offer.ids[2]);
   eq([newGame().draft, mv(newGame(), 'e2e4').offer], [undefined, undefined], 'nos outros modos nada muda:');
@@ -723,6 +724,18 @@ await test('bot no Draft: prestes a perder o poder, usa com um ganho que antes n
   yes(price(9) > price(10) && price(10) > 0, `${price(9)} ${price(10)}`); eq(price(11), 0);
   yes(price(9) < priceOf({ ...s, draft: false, turnsDone: { w: 9, b: 9 } }, 'escudo', 0), 'no Clássico guardar vale mais');
 });
+await test('bot no Draft: não deixa o poder expirar à toa, mas não joga uma peça fora por ele', async () => {
+  const at = (fen, id, done) => ({ ...duel(fen, { b: [id] }), draft: true, turnsDone: { w: done, b: done } });
+  const quiet = 'r5k1/5ppp/8/8/8/8/5PPP/R5K1 b - - 0 30';
+  for (const id of ['escudo', 'congelar', 'trincheira', 'vinganca']) {
+    eq((await decide(at(quiet, id, 9))).power, null, `${id}, com 3 turnos pela frente, guarda:`);
+    yes((await decide(at(quiet, id, 11)))?.power?.startsWith(id), `${id}: deixou expirar`);
+    yes((await decide(at(quiet, id, 11), { notice: 0 }))?.power?.startsWith(id), `${id}: esqueceu no último turno`);
+  }
+  // a dama preta está atacada: gastar o turno com um Recuo a perderia
+  eq((await decide(at('6k1/5ppp/8/3q4/8/2N5/5PPP/6K1 b - - 0 30', 'recuo', 11))).power, null, 'perderia a dama:');
+  eq((await decide({ ...at(quiet, 'escudo', 11), draft: false })).power, null, 'no Clássico nada muda:');
+});
 await test('preço dos poderes: cai com o tempo e quando a partida está decidida', () => {
   yes(holdValue('congelar', 6) > holdValue('congelar', 30), 'tempo'); yes(holdValue('escudo', 10, 0) > holdValue('escudo', 10, -900), 'decidida');
   for (const p of POWERS) for (const t of [5, 6, 7, 11, 12, 30, 45, 90]) yes(holdValue(p.id, t) >= 0 && holdValue(p.id, t) < 400, `${p.id} ${t}`);
@@ -739,7 +752,7 @@ await test('poderes do bot: sempre 3, diferentes dos seus, até 8 pontos', () =>
 pool.close();
 
 // ---------- celular ----------
-await test('partida salva: fechar a página e voltar não muda nada', () => {
+await test('com poderes ativos, a posição passa inteira por um recado de texto', () => {
   const s = at('r3k2r/pppq1ppp/2npbn2/4p3/2B1P3/2NPBN2/PPPQ1PPP/R3K2R w KQkq - 0 8');
   for (const id of ALL) for (const { state } of powerActions(s, id).slice(0, 3)) {
     const back = JSON.parse(JSON.stringify(state));
@@ -748,10 +761,71 @@ await test('partida salva: fechar a página e voltar não muda nada', () => {
   }
 });
 
-await test('partida salva antes dos poderes novos continua abrindo', () => {
-  const old = JSON.parse(JSON.stringify(at('4k3/p7/8/8/8/8/P7/4K3 w - - 0 1')));
-  for (const k of ['portals', 'guards', 'vengeances', 'bans', 'events']) delete old[k];
-  const s = mv({ ...NO_EFFECTS, ...old }, 'a2a3'); eq([s.turn, powerStatus(s, 'b', 'portal').ok, gameResult(s)], ['b', true, null]);
+// ---------- duas pessoas ----------
+await test('dois jogadores: com a mesma semente, os dois aparelhos sorteiam a mesma coisa', () => {
+  for (const extra of [{ chaos: true }, { draft: true }]) for (const seed of [0, 7, 4294967295]) {
+    let s = { ...newGame(), ...extra, seed }; for (const u of ['g1f3', 'g8f6', 'f3g1', 'f6g8', 'g1f3', 'g8f6']) s = mv(s, u);
+    const draw = extra.chaos ? stir : deal, same = JSON.stringify(draw(s));
+    for (let k = 0; k < 5; k++) eq(JSON.stringify(draw(JSON.parse(JSON.stringify(s)))), same, 'de novo:');
+    yes([1, 2, 3, 4, 5].some((x) => JSON.stringify(draw({ ...s, seed: s.seed ^ x })) !== same), 'outra semente deveria sortear outra coisa');
+  }
+  eq(rollsOf({ turnNo: 3 }), Math.random, 'sem semente, é ao acaso:');
+  // turnos vizinhos e sementes vizinhas não ficam parecidos
+  const count = Array(10).fill(0); for (let seed = 0; seed < 200; seed++) for (let turnNo = 0; turnNo < 50; turnNo++) count[Math.floor(rollsOf({ seed, turnNo })() * 10)]++;
+  for (const n of count) yes(Math.abs(n - 1000) < 150, `sorteio torto: ${count}`);
+});
+await test('dois jogadores: só com os recados dos turnos, os dois aparelhos ficam iguais até o fim', () => {
+  const full = { w: ALL, b: ALL }; let used = 0, picks = 0, ends = 0;
+  for (const [mode, kits] of [['classic', full], ['chaos'], ['draft']]) for (let g = 0; g < 4; g++) {
+    const rnd = dice(90 + g), any = (l) => l[Math.floor(rnd() * l.length)];
+    // a última de cada modo já começa com poucas peças, para chegar ao fim (nem que seja pela regra dos 50 lances)
+    const start = { ...(g === 3 ? fromFen('4k3/8/8/8/8/8/8/R2QK2R w - - 0 1', kits) : newGame(kits)), chaos: mode === 'chaos', draft: mode === 'draft', seed: 1000 + g };
+    let mine = [start], theirs = [JSON.parse(JSON.stringify(start))];
+    for (let k = 0; k < (g === 3 ? 400 : 100) && !gameResult(mine.at(-1), mine); k++) {
+      // o primeiro aparelho joga pela tela: escolhe, usa um poder de vez em quando, faz o lance
+      let s = mine.at(-1); const us = s.turn, turn = {};
+      if (s.offer) { turn.pick = any(s.offer.ids); s = pick(s, turn.pick); picks++; }
+      const ready = rnd() < .5 ? s.powers[us].map((p) => p.id).filter((id) => powerStatus(s, us, id).ok) : [];
+      if (ready.length) { const id = any(ready), { path } = any(powerActions(s, id)); turn.power = { id, path }; s = findPower(s, turn.power).state; used++; }
+      if (s.turn === us) { turn.uci = any(ucis(s)); s = play(s, findMove(s, turn.uci)); }
+      mine = [...mine, closeTurn(s, mine)];
+      // o segundo só recebe o recado
+      const next = replay(theirs.at(-1), JSON.parse(JSON.stringify(turn)), theirs); yes(next, `recado recusado: ${JSON.stringify(turn)}`);
+      theirs = [...theirs, next];
+      eq(JSON.stringify(theirs.at(-1)), JSON.stringify(mine.at(-1)), `${mode}, turno ${k}:`);
+    }
+    if (gameResult(mine.at(-1), mine)) ends++;
+  }
+  yes(used > 60 && picks > 60 && ends >= 3, `${used} poderes, ${picks} escolhas, ${ends} partidas até o fim`);
+});
+await test('dois jogadores: um recado que a regra não permite é recusado', () => {
+  const s = fromFen('rnbqkbnr/pppppppp/8/8/8/P7/1PPPPPPP/RNBQKBNR w KQkq - 0 1', { w: ['passo'], b: ['congelar'] }), ready = { ...s, turnsDone: { w: 9, b: 9 } }, no = (st, turn, msg) => eq(replay(st, turn), null, msg);
+  no(s, { uci: 'e2e5' }, 'lance impossível:'); no(s, { uci: 'e7e5' }, 'peça do outro:'); no(s, {}, 'recado vazio:');
+  const step = powerActions(ready, 'passo')[0].path;
+  no(s, { power: { id: 'passo', path: step } }, 'antes do 6º turno:'); yes(replay(ready, { power: { id: 'passo', path: step } }), 'depois do 6º turno vale');
+  no(ready, { power: { id: 'congelar', path: [sqIdx('b8')] }, uci: 'e2e4' }, 'poder que não é dele:');
+  no(ready, { power: { id: 'inventado', path: [] }, uci: 'e2e4' }, 'poder que não existe:');
+  no(ready, { power: { id: 'passo', path: [99] } }, 'alvo que não existe:');
+  no(replay(ready, { power: { id: 'passo', path: step } }), { power: { id: 'passo', path: step } }, 'na vez do outro:');
+  const black = replay(ready, { uci: 'e2e4' }), frozen = { id: 'congelar', path: [sqIdx('g1')] };
+  no(black, { power: frozen }, 'poder livre sem o lance:'); const after = replay(black, { power: frozen, uci: 'e7e5' }); eq([after.turn, ucis(after).some((u) => u.startsWith('g1'))], ['w', false]);
+  no(after, { uci: 'g1f3' }, 'peça congelada:');
+  const offer = deal(due()); no(offer, { uci: 'b1c3' }, 'sem escolher a carta:'); no(offer, { pick: ALL.find((id) => !offer.offer.ids.includes(id)), uci: 'b1c3' }, 'carta que não veio:');
+  yes(replay(offer, { pick: offer.offer.ids[1], uci: 'b1c3' }), 'com a carta certa vale');
+});
+await test('dois jogadores: os dois podem ter portais, mas nunca na mesma casa', () => {
+  const s = run(use(at('4k3/7p/8/8/8/8/P7/4K3 w - - 0 1'), 'portal', 'h3-c5')), mine = paths(s, 'portal');
+  eq([mine.length, mine.some((p) => /h3|c5/.test(p))], [58 * 57, false]);
+  const both = use(s, 'portal', 'a6-b4'); eq(both.portals.map((p) => p.color), ['w', 'b']);
+  const t = run(both, 'a2a3', 'h7h6'); eq(ucis(t).includes('a3b4'), false);
+});
+await test('dois jogadores: os textos dos poderes servem para qualquer adversário', () => {
+  for (const p of POWERS) for (const k of ['desc', 'foe', 'none']) yes(!/\bbot\b/i.test(p[k] ?? ''), `${p.id}: ${p[k]}`);
+});
+await test('salas: o código é curto, sem letras que se confundem, e aceita ser digitado de qualquer jeito', () => {
+  const codes = Array.from({ length: 3000 }, newCode); yes(codes.every((c) => /^[BCDFGHJKMNPQRSTVWXYZ2-9]{5}$/.test(c)), codes[0]); eq(CODE_LENGTH, 5);
+  yes(new Set(codes).size > 2980, 'códigos repetidos demais'); for (const c of codes) eq(cleanCode(c), c);
+  eq([' k7-m q2 ', 'abcde', 'K7MQ2XYZ', '10OIL', ''].map(cleanCode), ['K7MQ2', 'BCD', 'K7MQ2', '', '']);
 });
 
 /** Um tabuleiro de 400 px só com um peão em e2, que pode ir a e3 ou e4. Dedos são simulados. */
@@ -804,10 +878,11 @@ touchTest('no modo marcar o dedo pinta e faz setas, sem mover peças', ({ el, mo
 
 touchTest('efeitos: contadores lado a lado, e o portal por baixo da peça', ({ el, board }) => {
   const fx = [{ kind: 'trench', left: 2 }, { kind: 'bomb', left: 1, yours: true }, { kind: 'veteran' }];
-  const things = [{ kind: 'portal', square: 'e2', left: 4 }, { kind: 'wall', square: 'c4', left: 1 }];
+  const things = [{ kind: 'portal', square: 'e2', left: 4, foe: true }, { kind: 'wall', square: 'c4', left: 1 }];
   const draw = (extra) => board.setPosition([{ id: 1, square: 'e2', type: 'p', color: 'w', fx }], extra);
   draw({ things }); draw({ things }); // desenhar de novo não pode duplicar nada
   eq(['.piece .fx', '.piece .fx-badge', '.portal', '.wall'].map((s) => el.querySelectorAll(s).length), [3, 2, 1, 1]);
+  yes(el.querySelector('.portal.is-foe'), 'portal do adversário tem outra cor');
   yes(el.querySelector('.portal').compareDocumentPosition(el.querySelector('.piece')) & Node.DOCUMENT_POSITION_FOLLOWING, 'o portal cobriu a peça');
   board.setOrientation('b'); eq(el.querySelector('.portal').style.transform, el.querySelector('.piece').style.transform, 'virar o tabuleiro:');
 });

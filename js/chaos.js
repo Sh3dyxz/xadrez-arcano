@@ -1,12 +1,12 @@
 // Modo Chaos: depois de cada turno, a sorte ajuda quem acabou de jogar. Uma peça dele ganha um efeito
-// positivo, ou uma peça do adversário ganha um negativo. Vale para você e para o bot.
+// positivo, ou uma peça do adversário ganha um negativo. Vale igual para os dois lados.
 //
 // O modo fica anotado no estado da partida (chaos: true). O sorteio acontece fora de play(), só quando
 // o turno termina de verdade: assim o bot, ao imaginar lances, também não sabe o que vai sair.
 
 import { EFFECTS } from './effects.js';
 import { luckyUses } from './power-rules.js';
-import { hasMoves, freezes, other } from './rules.js';
+import { hasMoves, freezes, other, rollsOf } from './rules.js';
 
 /** Os efeitos que podem sair: os marcados com drawn em effects.js. */
 export const LUCK = EFFECTS.filter((e) => e.drawn);
@@ -37,7 +37,7 @@ export const luckyDraws = (st, effect) => luckyUses(st, effect.powers[0]).filter
  * Sorteia um efeito para o turno que acabou de terminar e devolve o estado com ele, anotado em events.
  * Primeiro sai o efeito, entre os que têm onde cair; depois a peça, todas com a mesma chance.
  */
-export function stir(st, random = Math.random) {
+export function stir(st, random = rollsOf(st)) {
   for (const effect of shuffle(LUCK, random, weight)) {
     const lucky = shuffle(luckyDraws(st, effect), random).find(({ state }) => fair(state));
     if (!lucky) continue;

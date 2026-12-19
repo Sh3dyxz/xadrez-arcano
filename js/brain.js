@@ -11,7 +11,7 @@
 
 import {
   legalMoves, play, endTurn, inCheck, gameResult, positionKey, toUci, toFen, sqIdx, step, forward, other,
-  engineView, isPlain, lurks,
+  engineView, isPlain, lurks, isAttacked,
 } from './rules.js';
 import { powerActions, isBanned, lockedTurns } from './power-rules.js';
 import { getPower } from './powers.js';
@@ -37,6 +37,13 @@ const SLOW = ['vinganca', 'veterano', 'bomba', 'divisao', 'portal', 'proibicao',
 const COUNTERS = ['proibicao', 'marca'];
 /** Estes dois são lentos, mas às vezes dão xeque na hora. */
 const checks = (st, id) => ['veterano', 'divisao'].includes(id) && powerActions(st, id).some((a) => inCheck(a.state));
+
+/**
+ * Modo Draft: quanto o ganho do poder precisa passar do melhor lance normal, pelos turnos que faltam para ele
+ * se perder (o atual conta). Negativo: o bot aceita perder até isso, em centésimos de peão, para não desperdiçá-lo.
+ */
+const RUSH = { 1: -60, 2: 10, 3: 35 };
+const WORTH = { q: 9, r: 5, b: 3, n: 3, p: 1, k: 0 };
 
 const best = (list) => list.reduce((a, b) => (b > a ? b : a), -Infinity);
 /** A nota de uma posição vista por quem jogou o lance até ela (um mate fica um lance mais longe). */
@@ -117,12 +124,12 @@ export class Brain {
   }
 
   /** Usos de poderes que vale a pena examinar, com uma nota rápida: [{ id, path, uci, state, value }]. */
-  async survey(st, depth, normal, ids = readyPowers(st)) {
-    const found = ids.flatMap((id) => this.#uses(st, id, normal));
+  async survey(st, depth, normal, ids = readyPowers(st), hasty = false) {
+    const found = ids.flatMap((id) => [...this.#uses(st, id, normal, hasty), ...(hasty ? hastyUses(st, id, normal) : [])]);
     await Promise.all(found.map(async (o) => { o.value = await this.#glance(o, depth); }));
     return found.filter((o) => o.value > -Infinity).sort((a, b) => b.value - a.value);
   }
-  #uses(st, id, normal) {
+  #uses(st, id, normal, hasty) {
     if (COUNTERS.includes(id)) return []; // dependem das ameaças do adversário: ver #choose
     if (id === 'portal') return [];       // o efeito demora demais para o bot saber quanto vale
     if (id === 'vinganca') return this.#vengeanceUses(st, normal);
@@ -130,7 +137,7 @@ export class Brain {
     if (getPower(id).free) return freeUses(st, id, normal);
     const uses = spendingUses(st, id);
     // o veterano só ameaça algo na hora se já houver uma peça inimiga (ou o rei) na frente dele
-    return id !== 'veterano' ? uses : uses.filter(({ path: [i] }) => {
+    return id !== 'veterano' || hasty ? uses : uses.filter(({ path: [i] }) => {
       const ahead = st.board[step(i, 0, forward(st.turn))];
       return ahead && ahead.color !== st.turn;
     });
@@ -263,29 +270,28 @@ export class Brain {
 
   async #choose(st, mind, past, base) {
     const shallow = Math.max(2, mind.shallow - this.trim), deep = Math.max(3, mind.deep - this.trim);
-    const alert = Math.random() < mind.notice, ids = alert ? readyPowers(st) : [];
+    // no Draft, o poder se perde logo: quanto mais perto disso, mais vontade de usar. No último turno ele nunca esquece
+    const left = st.draft ? turnsLeft(st, st.turn) : 0, margin = left ? (mind.rush ?? RUSH)[left] : mind.margin, hasty = margin < 0;
+    const alert = hasty || Math.random() < mind.notice, ids = alert ? readyPowers(st) : [];
 
     // 1. olhada rápida em tudo
     const normal = await this.rank(st, shallow);
     if (this.late || !normal.length) return null;
     let lost = hopeless(normal); // se todo lance normal leva mate, não há por que guardar poder nenhum
-    // no Draft, o último turno do poder pede menos folga: guardar já não serve para nada. Contra uma folga
-    // de 50, a de 20 fez 56% dos pontos em 150 partidas (±8); zero faria o bot usar poderes só por usar
-    const margin = st.draft && turnsLeft(st, st.turn) === 1 ? Math.min(20, mind.margin) : mind.margin;
     const price = (o) => (o.id && !lost ? priceOf(st, o.id, normal[0].value) * (mind.price ?? 1) : 0);
     const worth = (o) => soft(o.value) - (o.risk ?? 0), score = (o) => worth(o) - price(o);
     const byScore = (a, b) => score(b) - score(a);
-    const quick = (await this.survey(st, shallow, normal, ids)).sort(byScore);
+    const quick = (await this.survey(st, shallow, normal, ids, hasty)).sort(byScore);
     if (this.late) return null;
 
     // 2. confere de perto os melhores lances normais e os poderes que parecem compensar
     const uci = await base;
-    const bar = score(normal[0]) - 60, count = {};
+    const bar = score(normal[0]) - 60 + Math.min(0, margin), count = {};
     const promising = quick.filter((o) => score(o) > bar && (count[o.id] = (count[o.id] ?? 0) + 1) <= 3).slice(0, 8);
     const verified = async (list) => (await Promise.all(list.map((o) => this.verify(o, deep)))).filter(Boolean);
     const [plain, spent] = await Promise.all([verified(normal.filter((o, i) => i < 4 || o.uci === uci)), verified(promising)]);
     // pensando mais fundo, a melhor resposta do adversário pode ser outra: refaz os poderes que dependem dela
-    const free = await this.survey(st, deep, plain, ids.filter((id) => getPower(id).free && id !== 'coroacao'));
+    const free = await this.survey(st, deep, plain, ids.filter((id) => getPower(id).free && id !== 'coroacao'), hasty);
     if (this.late || !plain.length) return null;
     for (const o of plain) {
       const end = past.length > 8 && gameResult(o.state, [...past, o.state]);
@@ -295,7 +301,7 @@ export class Brain {
     // 3. como o adversário responderia com os poderes dele?
     plain.sort(byScore);
     lost = hopeless(plain);
-    const slack = mind.guard ? 80 : 0; // com o seu contra-ataque na conta, a ordem ainda pode mudar
+    const slack = (mind.guard ? 80 : 0) - Math.min(0, margin); // com o seu contra-ataque na conta, a ordem ainda pode mudar
     const uses = [...spent, ...free].sort(byScore).filter((o) => score(o) > score(plain[0]) - slack).slice(0, 5);
     const moves = plain.filter((o, i) => i < 3 || o.uci === uci);
     if (mind.guard && !this.late) {
@@ -319,7 +325,7 @@ export class Brain {
       if (!rivals.length) return null;
     }
 
-    // 5. decide: o poder precisa ganhar mais do que custa; na dúvida, guarda
+    // 5. decide: o poder precisa ganhar mais do que custa; na dúvida, guarda (no Draft, prestes a perdê-lo, usa)
     const top = rivals[0];
     if (worthIt()) {
       const { id, path, uci: move, value } = shots[0];
@@ -387,6 +393,23 @@ function freeUses(st, id, normal) {
     }
   }
   return out;
+}
+/**
+ * O poder livre vai se perder neste turno: junto com um dos melhores lances, cai bem em qualquer peça.
+ * As mais valiosas vêm primeiro, e antes delas as que estão sob ataque.
+ */
+function hastyUses(st, id, normal) {
+  if (!getPower(id).free || id === 'coroacao' || id === 'portal') return [];
+  const them = other(st.turn), value = ({ path: [i] }) => {
+    const p = st.board[i];
+    return !p ? 0 : WORTH[p.type] + (p.color === st.turn && isAttacked(st, i, them) ? 10 : 0);
+  };
+  const actions = powerActions(st, id).sort((a, b) => value(b) - value(a)).slice(0, 5);
+  return normal.slice(0, 2).flatMap(({ uci, move }) => actions.flatMap((a) => {
+    if (!legalMoves(a.state).some((m) => toUci(m) === uci)) return [];
+    const state = play(a.state, move);
+    return id === 'guardacostas' && !state.guards.length ? [] : [{ id, path: a.path, uci, move, state }];
+  }));
 }
 function stops(id, target, { move, pv }) {
   const from = (uci) => sqIdx(uci.slice(0, 2)), to = (uci) => sqIdx(uci.slice(2, 4));
