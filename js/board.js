@@ -1,6 +1,8 @@
 // Desenho do tabuleiro e interação (clique ou arrastar).
 // Não conhece as regras: pergunta ao "controller" (main.js) o que é permitido.
 
+import { getEffect } from './effects.js';
+
 const FILES = 'abcdefgh';
 // Cores das marcações: botão direito = vermelho; com Shift = verde, Ctrl = azul, Alt = amarelo
 const ARROW_COLORS = { red: '#e0453a', green: '#4aa044', blue: '#3c82e6', yellow: '#e8b830' };
@@ -12,19 +14,15 @@ const toggle = (map, key, color) => {
 export const pieceUrl = (color, type) => `assets/pieces/${color}${type.toUpperCase()}.svg`;
 
 // ---------- efeitos dos poderes no tabuleiro ----------
-const FX_LABEL = {
-  shield: 'Escudo', trench: 'Trincheira', frozen: 'Congelada', bomb: 'Bomba-Relógio', marked: 'Marca do Caçador',
-  guard: 'Guarda-Costas', vengeance: 'Vingança', wall: 'Muralha', portal: 'Portal',
-};
 /** Contadores no canto da casa. left: quantos turnos o efeito ainda dura; yours: se esses turnos são seus ou do bot. */
 const badges = (effects) => `<span class="fx-badges">${effects.filter((f) => f.left).map(({ kind, left, yours }) => {
   const turns = left === 1 ? `1 turno ${yours ? 'seu' : 'do bot'}` : `${left} turnos ${yours ? 'seus' : 'do bot'}`;
-  return `<b class="fx-badge fx-badge--${kind}" title="${FX_LABEL[kind]}: ${turns}">${left}</b>`;
+  return `<b class="fx-badge fx-badge--${kind}" title="${getEffect(kind).name}: ${turns}">${left}</b>`;
 }).join('')}</span>`;
 const art = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const FX_ART = {
   bomb: art('<circle cx="10" cy="14.5" r="7.4" fill="#29262f" stroke="#fff" stroke-width="1.4"/><path d="M15.4 9l2.2-2.2c.6-1.2 1.6-1.9 3-2" stroke="#29262f" stroke-width="2.4"/><path d="M6.6 13c.4-1.7 1.4-2.6 3-3" stroke="#fff" stroke-width="1.5" opacity=".75"/><circle cx="21" cy="4.5" r="2.4" fill="#ff8a3c"/>'),
-  marked: art('<circle cx="12" cy="12" r="8.2" stroke="#d93a2f" stroke-width="1.5"/><path d="M12 1v5.5M12 17.5V23M1 12h5.5M17.5 12H23" stroke="#d93a2f" stroke-width="1.9"/>'),
+  marked: art('<circle cx="12" cy="12" r="9.2" stroke="#d93a2f" stroke-width="1.2"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4" stroke="#d93a2f" stroke-width="1.8"/>'),
   veteran: art('<path d="M6 1.5h12l-3.5 8h-5z" fill="#b23a3a" stroke="#fff" stroke-width="1"/><circle cx="12" cy="15.5" r="7" fill="#e8b84a" stroke="#6b4a12" stroke-width="1.4"/><path d="M12 11l1.4 2.8 3.1.4-2.3 2.2.6 3-2.8-1.4-2.8 1.4.6-3-2.3-2.2 3.1-.4z" fill="#6b4a12"/>'),
   crown: art('<path d="M3.5 19L2 6.5 7.5 11 12 3l4.5 8L22 6.5 20.5 19z" fill="#f3c755" stroke="#6b4a12" stroke-width="1.5"/>'),
   guardian: art('<path d="M12 2l8 3v6.5c0 5.3-3.4 8.8-8 10.5-4.6-1.7-8-5.2-8-10.5V5z" fill="#3c9a63" stroke="#fff" stroke-width="1.5"/><path d="M8.5 12l2.5 2.5 4.5-5" stroke="#fff" stroke-width="2"/>'),
@@ -43,7 +41,7 @@ export class Board {
    *   ctl.isOwnPiece(square): boolean
    *   ctl.targets(square): Array<{to, capture}>
    *   ctl.onMove(from, to): void
-   *   ctl.onSelect(square): void   clicou numa peça sua
+   *   ctl.onInspect(square): void  clicou numa peça sua ou quis ir a uma casa que não pode
    *   ctl.onTarget(square): void   clique durante a escolha de alvo de um poder
    *   ctl.onBlocked(square): void  clique quando não é permitido jogar
    */
@@ -183,15 +181,25 @@ export class Board {
     return el;
   }
 
-  /** Faz as casas piscarem, para você ver onde algo aconteceu. boom = uma explosão. */
-  pulse(squares, boom = false) {
+  /** Faz as casas piscarem, para você ver onde algo aconteceu. look: 'boom' (explosão), 'good' (verde) ou 'bad' (vermelho). */
+  pulse(squares, look = '') {
     for (const sq of squares) {
       const el = document.createElement('div');
-      el.className = boom ? 'pulse pulse--boom' : 'pulse';
+      el.className = `pulse ${look && `pulse--${look}`}`;
       this.#place(el, sq);
       this.piecesEl.appendChild(el);
       setTimeout(() => el.remove(), 1900);
     }
+  }
+
+  /** Um nome que sobe da casa e some, para você ver o que a peça recebeu. look: 'good' ou 'bad'. */
+  float(sq, text, look) {
+    const el = document.createElement('div'), [c] = this.#colRow(sq);
+    el.className = `float float--${look} ${c < 2 ? 'float--left' : c > 5 ? 'float--right' : ''}`; // nas pontas, sem sair do tabuleiro
+    el.innerHTML = `<b>${text}</b>`;
+    this.#place(el, sq);
+    this.piecesEl.appendChild(el);
+    setTimeout(() => el.remove(), 2400);
   }
 
   /** Modo "escolher alvo de um poder". valid/chosen: Sets de casas; null sai do modo. */
@@ -320,7 +328,7 @@ export class Board {
     if (this.ctl.isOwnPiece(sq)) {
       const wasSelected = this.selected === sq;
       this.select(sq);
-      this.ctl.onSelect?.(sq);
+      this.ctl.onInspect?.(sq);
       const el = this.pieceEls.get(sq);
       if (el) {
         this.drag = { from: sq, el, x0: e.clientX, y0: e.clientY, moving: false, wasSelected, touch: e.pointerType === 'touch' };
@@ -328,6 +336,7 @@ export class Board {
       e.preventDefault();
     } else {
       this.clearSelection();
+      this.ctl.onInspect?.(sq);
     }
   }
 
@@ -374,7 +383,11 @@ export class Board {
       return;
     }
     const to = this.squareAt(e.clientX, e.clientY);
-    if (!to || to === d.from || !this.targets.some((t) => t.to === to)) { this.#cancel(e); return; }
+    if (!to || to === d.from || !this.targets.some((t) => t.to === to)) {
+      this.#cancel(e);
+      if (to && to !== d.from) this.ctl.onInspect?.(to);
+      return;
+    }
     this.#release();
     this.clearSelection();
     this.ctl.onMove(d.from, to);

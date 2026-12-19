@@ -1,10 +1,12 @@
 // Abra http://localhost:8777/testes/index.html com o jogo rodando para conferir as regras.
 // Para rodar só alguns: ?so=Portal|Bomba (pedaços do nome, separados por |)
 import {
-  fromFen, newGame, legalMoves, play, endTurn, sqIdx, sqName, toUci, toSan, toFen, inCheck, isAttacked, kingSq, gameResult, engineView, isPlain, hideSecrets, other, relRank, NO_EFFECTS,
+  fromFen, newGame, legalMoves, play, endTurn, sqIdx, sqName, toUci, toSan, toFen, inCheck, isAttacked, kingSq, gameResult, engineView, isPlain, lurks, hasMoves, hideSecrets, other, relRank, NO_EFFECTS,
 } from '../js/rules.js';
 import { powerActions, powerStatus } from '../js/power-rules.js';
 import { POWERS, MAX_POINTS, totalCost } from '../js/powers.js';
+import { EFFECTS, getEffect, effectOf } from '../js/effects.js';
+import { LUCK, luckyDraws, stir } from '../js/chaos.js';
 import { Engine, EnginePool } from '../js/engine.js';
 import { Brain } from '../js/brain.js';
 import { pickBotKit, holdValue } from '../js/power-values.js';
@@ -353,6 +355,112 @@ await test('duas muralhas e exércitos impossíveis dos dois lados continuam leg
   const v = engineView(m); yes(v.fen && (v.fen.split(' ')[0].match(/p/gi) || []).length === 14, `deveria tirar um peão de cada lado: ${v.fen}`);
 });
 
+// ---------- efeitos positivos e negativos, e o modo Chaos ----------
+/** Sorteio que se repete igual a cada vez que os testes rodam. */
+const dice = (seed) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+/** Os efeitos que há no estado: [tipo, a peça ou o lado que está com ele]. */
+const marks = (st) => [
+  ...st.board.flatMap((p) => (p ? EFFECTS.filter((e) => p[e.id]).map((e) => [e.id, p.color]) : [])),
+  ...st.guards.map((g) => ['guard', st.board.find((p) => p?.id === g.piece).color]), ...st.vengeances.map((v) => ['vengeance', v.color]),
+  ...st.walls.map(() => ['wall', null]), ...st.portals.map((p) => ['portal', p.color]), ...st.bans.map((b) => ['ban', b.color]),
+];
+/** A sorte põe este efeito nesta casa. */
+const lucky = (st, kind, sq) => {
+  const draw = luckyDraws(st, getEffect(kind)).find(({ path }) => sqName(path[0]) === sq);
+  if (!draw) throw new Error(`${kind} deveria poder cair em ${sq}`);
+  return draw.state;
+};
+const chaotic = (st) => ({ ...st, chaos: true });
+await test('efeitos: todo poder que deixa um efeito está na lista, com o sinal certo', () => {
+  const seen = new Set();
+  for (const fen of [
+    'r3k2r/pppq1ppp/2npbn2/4p3/2B1P3/2NPBN2/PPPQ1PPP/R3K2R w KQkq - 0 8', '4k3/8/5n2/8/3P4/8/P6P/4K3 w - - 0 1', '4k3/8/8/2PnP3/8/8/8/4K3 w - - 0 1',
+    '6k1/8/P7/8/2p5/1P6/8/1N2K2R w - - 0 1', '4k3/8/3pn3/8/8/8/P7/4K3 w - - 0 1', '4k3/8/8/3pP3/8/2N5/8/4K3 w - - 0 1',
+  ]) for (const id of ALL) {
+    const s = at(fen); s.captured.w = ['p'];
+    for (const { state } of powerActions(s, id).slice(0, 40)) {
+      const effect = effectOf(id), left = marks(state); seen.add(id);
+      eq(left.map(([kind]) => kind), effect ? [effect.id] : [], id);
+      if (effect && left[0][1]) eq(left[0][1] === 'w', effect.good, `${id}: positivo fica com quem usou, negativo com o outro:`);
+    }
+  }
+  eq(ALL.filter((id) => !seen.has(id)), [], 'sem posição de teste:');
+  eq(EFFECTS.flatMap((e) => e.powers).filter((id) => !ALL.includes(id)), [], 'poder que não existe:');
+  eq([EFFECTS.filter((e) => e.good).length, EFFECTS.filter((e) => !e.good).length, LUCK.length], [7, 5, 9]);
+});
+await test('Chaos: positivo para quem jogou ou negativo para o outro, nunca no rei nem repetido', () => {
+  for (const [fen, uci] of [
+    ['r2q1rk1/pp3ppp/2n2n2/3p1b2/3P1B2/2N2N2/PP3PPP/R2Q1RK1 w - - 0 12', 'h2h3'], ['r2q1rk1/pp3ppp/2n2n2/3p1b2/3P1B2/2N2N2/PP3PPP/R2Q1RK1 b - - 0 12', 'h7h6'],
+  ]) {
+    const s = mv(chaotic(at(fen)), uci), us = other(s.turn), random = dice(5), count = {};
+    for (let i = 0; i < 3000; i++) {
+      const n = stir(s, random), [e] = n.events, effect = getEffect(e.effect), p = n.board[e.sq];
+      count[e.effect] = (count[e.effect] ?? 0) + 1;
+      eq([n.events.length, e.power, p.id, p.color, e.color], [1, 'chaos', e.id, e.color, effect.good ? us : s.turn]);
+      yes(p.type !== 'k', 'caiu no rei'); eq(marks(n), [[e.effect, e.color]]);
+      eq([n.turn, n.turnNo, n.chaos, toFen(n)], [s.turn, s.turnNo, true, toFen(s)], 'a sorte não mexe nas peças:');
+    }
+    for (const { id, rare } of LUCK) { const c = (count[id] ?? 0) / 30; yes(rare ? c > 2 && c < 7 : c > 10 && c < 17, `${id}: ${c}%`); }
+    // com o efeito em todas as peças que podem receber, ele não sai de novo
+    for (const effect of LUCK) {
+      let n = s, k = 0;
+      for (let draws; (draws = luckyDraws(n, effect)).length; k++) { yes(k < 16, `${effect.id} repetiu`); n = draws[0].state; }
+      yes(k > 0, effect.id);
+    }
+  }
+});
+await test('Chaos: o efeito sorteado vale tanto quanto o do poder usado naquele turno', () => {
+  for (const [fen, quiet] of [
+    ['r2q1rk1/pp3ppp/2n2n2/3p1b2/3P1B2/2N2N2/PP3PPP/R2Q1RK1 w - - 0 12', 'g1h1'], ['r2q1rk1/pp3ppp/2n2n2/3p1b2/3P1B2/2N2N2/PP3PPP/R2Q1RK1 b - - 0 12', 'g8h8'],
+  ]) {
+    const s = at(fen), after = mv(s, quiet), terms = (st, i) => [LUCK.map((e) => st.board[i][e.id] ?? null), st.guards, st.vengeances];
+    for (const effect of LUCK) {
+      if (effect.id === 'crown') continue; // a única diferente: testada logo abaixo
+      const [id] = effect.powers, draws = luckyDraws(after, effect); yes(draws.length > 0, id);
+      for (const { path, state } of draws) {
+        const used = powerActions(s, id).find((a) => a.path.join() === path.join()); yes(used, `${id} ${path.map(sqName)}`);
+        eq(terms(state, path[0]), terms(used.state, path[0]), `${id} ${path.map(sqName)}:`);
+      }
+    }
+  }
+});
+await test('Chaos: a Coroação sorteada vale no próximo turno do dono, e só nele', () => {
+  const s = lucky(mv(chaotic(at('4k3/p7/8/3p4/8/8/8/K4B2 w - - 0 1')), 'a1b1'), 'crown', 'f1');
+  eq([s.turn, on(s, 'f1').crown, s.turnNo + 1], ['b', s.turnNo + 1, on(s, 'f1').crown]); yes(lurks(s), 'o bot precisa saber que ela vem aí');
+  const t = mv(s, 'a7a6'); eq(['f1f6', 'f1c1', 'f1b5', 'f1f7'].map((u) => ucis(t).includes(u)), [true, true, true, false], 'em f7 daria xeque:');
+  eq(['f1f6', 'b1a1'].map((u) => ucis(run(t, u, 'a6a5')).some((x) => ['f1f5', 'f6f5', 'f6f1'].includes(x))), [false, false], 'acabou:');
+  eq([paths(t, 'coroacao'), luckyDraws(s, getEffect('crown')).length], [[], 0], 'uma peça já coroada não é coroada de novo:');
+  const b = lucky(mv(chaotic(at('k4b2/8/8/8/3P4/8/P7/4K3 b - - 0 1')), 'a8b8'), 'crown', 'f8'); yes(ucis(mv(b, 'a2a3')).includes('f8f4'), 'pretas');
+});
+await test('Chaos: a sorte nunca termina a partida', () => {
+  // depois de Re8+, a torre de d8 é a única que salva as pretas: o gelo pode cair em qualquer outra peça, menos nela
+  const s = mv(chaotic(at('3r2k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1')), 'e1e8'), hit = new Set(), random = dice(9);
+  for (let i = 0; i < 400; i++) { const n = stir(s, random), [e] = n.events; if (e.effect === 'frozen') hit.add(sqName(e.sq)); yes(ucis(n).includes('d8e8'), 'mate por sorte'); }
+  eq([...hit].sort(), ['f7', 'g7', 'h7']);
+  // só com os dois reis, não há quem receba nada
+  const bare = mv(chaotic(at('4k3/8/8/8/8/8/8/4K3 w - - 0 1')), 'e1e2'); eq(stir(bare, random) === bare, true);
+  const rnd = (n) => Math.floor(random() * n); let turns = 0, idle = 0;
+  for (let g = 0; g < 25; g++) {
+    let st = chaotic(newGame()); const h = [st];
+    for (let k = 0; k < 140; k++) {
+      const legal = legalMoves(st); st = play(st, legal[rnd(legal.length)]);
+      if (gameResult(st, [...h, st])) break;
+      const had = marks(st).length, n = stir(st, random); turns++; if (n === st) idle++;
+      eq([gameResult(n), hasMoves({ ...n, turn: other(n.turn), turnNo: n.turnNo + 1 })], [null, true], toFen(st));
+      eq(marks(n).length - had, n === st ? 0 : 1, 'um efeito por turno:'); yes(!n.board.some((p) => p?.type === 'k' && LUCK.some((e) => p[e.id])), 'rei com efeito');
+      st = n; h.push(st);
+    }
+  }
+  yes(turns > 1500 && idle < turns / 50, `${turns} turnos, ${idle} sem sorteio`);
+});
+await test('Chaos: lances e poderes mantêm o modo, e a partida salva volta igual', () => {
+  let s = stir(mv(chaotic(at('r3k2r/pppq1ppp/2npbn2/4p3/2B1P3/2NPBN2/PPPQ1PPP/R3K2R w KQkq - 0 8')), 'a2a3'), dice(3));
+  for (const effect of LUCK) s = luckyDraws(s, effect)[0].state; // todos os efeitos de uma vez
+  const back = JSON.parse(JSON.stringify(s)); eq([back.chaos, ucis(back), marks(back)], [true, ucis(s), marks(s)]);
+  for (const id of ALL) for (const { state } of powerActions(back, id).slice(0, 2)) eq(state.chaos, true, id);
+  eq([mv(s, 'h7h6').chaos, newGame().chaos], [true, undefined]);
+});
+
 // ---------- o cérebro de poderes ----------
 const pool = new EnginePool(4), brain = new Brain(pool);
 const MIND = { ...LEVELS.find((l) => l.id === 'mestre').mind, time: 60000, strict: true }; // a configuração real, sem pressa
@@ -449,6 +557,19 @@ await test('bot: desconfia da sua Vingança, mas não sabe em que peça ela est�
     yes((await decide(hideSecrets(s, 'b'), {}, 'b6b2')).uci !== 'b6b2', sq);
   }
 });
+await test('bot no Chaos: foge da peça que vai andar como dama', async () => {
+  // coroado, o bispo de f1 alcança a dama de f6 no próximo turno
+  const fen = '6k1/p4ppp/5q2/8/8/8/PP4PP/5BK1 b - - 0 30', take = (st) => ucis(st).includes('f1f6'), crowned = (st, p) => { p('f1').crown = st.turnNo + 1; };
+  const s = tweak(fen, crowned); yes(take(mv(s, 'a7a6')), 'a ameaça deveria existir');
+  const { uci } = await decide(s, {}, 'a7a6'); yes(!take(mv(s, uci)), `jogou ${uci} e perde a dama`);
+  eq((await decide(tweak(fen, () => {}), {}, 'f6d4')).uci, 'f6d4', 'sem a Coroação, o lance do Stockfish serve:');
+});
+await test('bot no Chaos: peão com bomba que captura e explode, diante de uma Vingança', async () => {
+  const s = tweak('6k1/5ppp/8/3p4/4N3/8/5PPP/6K1 b - - 0 30', (st, p) => {
+    p('d5').bomb = st.turnNo; st.vengeances = [{ color: 'w', piece: p('e4').id, until: st.turnNo + 2 }]; st.chaos = true;
+  });
+  const { uci } = await decide(hideSecrets(s, 'b'), {}, 'd5e4'); eq(uci, 'd5e4', 'o peão explodiria de qualquer jeito:');
+});
 await test('preço dos poderes: cai com o tempo e quando a partida está decidida', () => {
   yes(holdValue('congelar', 6) > holdValue('congelar', 30), 'tempo'); yes(holdValue('escudo', 10, 0) > holdValue('escudo', 10, -900), 'decidida');
   for (const p of POWERS) for (const t of [5, 6, 7, 11, 12, 30, 45, 90]) yes(holdValue(p.id, t) >= 0 && holdValue(p.id, t) < 400, `${p.id} ${t}`);
@@ -538,13 +659,21 @@ touchTest('efeitos: contadores lado a lado, e o portal por baixo da peça', ({ e
   board.setOrientation('b'); eq(el.querySelector('.portal').style.transform, el.querySelector('.piece').style.transform, 'virar o tabuleiro:');
 });
 
+touchTest('efeitos: o nome aparece na peça, e nas pontas não sai do tabuleiro', ({ el, board }) => {
+  const look = () => [...el.querySelectorAll('.float')].map((f) => [f.className.trim().replace(/\s+/g, ' '), f.textContent]);
+  board.float('e2', 'Escudo', 'good'); board.float('a7', 'Bomba', 'bad'); board.float('h2', 'Marca', 'bad');
+  eq(look(), [['float float--good', 'Escudo'], ['float float--bad float--left', 'Bomba'], ['float float--bad float--right', 'Marca']]);
+  board.setOrientation('b'); board.float('a7', 'Bomba', 'bad'); eq(look().at(-1)[0], 'float float--bad float--right', 'com o tabuleiro virado:');
+  board.pulse(['e2'], 'good'); board.pulse(['e2']); eq([...el.querySelectorAll('.pulse')].map((p) => p.className.trim()), ['pulse pulse--good', 'pulse']);
+});
+
 // ---------- partidas aleatórias com o Stockfish de verdade ----------
-const stats = { turnos: 0, poderes: {}, comMuralha: 0, semVisao: 0, visaoParcial: 0 };
-await test('partidas aleatórias, poderes dos dois lados: estado coerente e Stockfish sempre responde', async () => {
+const stats = { turnos: 0, poderes: {}, sorteios: {}, comMuralha: 0, semVisao: 0, visaoParcial: 0 };
+await test('partidas aleatórias, poderes dos dois lados, com e sem Chaos: estado coerente e Stockfish sempre responde', async () => {
   const crew = new EnginePool(4); let crashed = 0;
   let seed = 7; const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
-  for (let g = 0; g < 40; g++) {
-    let s = newGame({ w: ALL, b: ALL });
+  for (let g = 0; g < 60; g++) {
+    let s = { ...newGame({ w: ALL, b: ALL }), chaos: g % 3 === 2 };
     const h = [s];
     for (let k = 0; k < 120 && !gameResult(s, h); k++) {
       const us = s.turn;
@@ -569,6 +698,11 @@ await test('partidas aleatórias, poderes dos dois lados: estado coerente e Stoc
       if (s.turn === us) {
         const legal = ucis(s); yes(legal.length, 'sem lance depois de poder livre');
         s = mv(s, rnd(2) && legal.includes(answers[0]) ? answers[0] : legal[rnd(legal.length)]);
+      }
+      if (s.chaos && !gameResult(s, [...h, s])) {
+        s = stir(s, () => rnd(1e6) / 1e6); const luck = s.events.find((e) => e.power === 'chaos');
+        if (luck) stats.sorteios[luck.effect] = (stats.sorteios[luck.effect] || 0) + 1;
+        eq(gameResult(s), null, 'a sorte terminou a partida:');
       }
       h.push(s); stats.turnos++;
       eq(s.board.filter((p) => p?.type === 'k').length, 2, 'reis:');

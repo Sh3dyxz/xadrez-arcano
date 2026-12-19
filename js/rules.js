@@ -41,7 +41,7 @@ export const NO_EFFECTS = {
   guards: [],     // Guarda-Costas: { piece, pawn, until }, com os ids das duas peças
   vengeances: [], // Vingança: { color, piece, until }, com o id da peça marcada (null = segredo do outro)
   bans: [],       // Proibição: { color, until }, em que color é quem está proibido
-  events: [],     // o que aconteceu sozinho no último turno (bomba, Guarda-Costas, Vingança)
+  events: [],     // o que aconteceu sozinho no último turno (bomba, Guarda-Costas, Vingança, sorteio do Chaos)
 };
 const LASTING = ['walls', 'portals', 'guards', 'vengeances', 'bans'];
 /** O estado como esta cor o conhece: a Vingança é secreta, e o outro lado só sabe que ela está ativa. */
@@ -315,7 +315,7 @@ function strictMoves(st, { from = null, first = false } = {}) {
   return out;
 }
 /** Quem está na vez ficou sem lances só por causa de uma peça congelada? */
-const freezes = (st) => st.board.some((p) => p?.frozen && p.color === st.turn)
+export const freezes = (st) => st.board.some((p) => p?.frozen && p.color === st.turn)
   && !strictMoves(st, { first: true }).length && strictMoves(thaw(st), { first: true }).length > 0;
 
 /**
@@ -436,12 +436,13 @@ export function isPlain(st) {
 
 /**
  * No próximo turno de quem NÃO está na vez, algum efeito vai mudar o que dá para fazer? Uma peça presa
- * no gelo, um portal pronto para ser usado, um veterano com alguém na frente: o Stockfish não vê nada disso.
+ * no gelo ou que vai andar como dama, um portal pronto para ser usado, um veterano com alguém na frente:
+ * o Stockfish não vê nada disso.
  */
 export function lurks(st) {
   const them = other(st.turn), at = (i) => st.board[i]?.color === them && st.board[i].type !== 'k';
   const faces = (i) => { const v = st.board[step(i, 0, forward(them))]; return v?.color === st.turn && v.type !== 'k'; };
-  return st.board.some((p, i) => p?.color === them && (p.frozen > st.turnNo || (p.veteran && faces(i))))
+  return st.board.some((p, i) => p?.color === them && (p.frozen > st.turnNo || p.crown > st.turnNo || (p.veteran && faces(i))))
     || st.portals.some(({ color, squares: [a, b], until }) => color === them && until > st.turnNo
       && ((at(a) && isEmpty(st, b)) || (at(b) && isEmpty(st, a))));
 }

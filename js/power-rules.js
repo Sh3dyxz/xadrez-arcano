@@ -150,13 +150,10 @@ const GENERATORS = {
   },
 
   proibicao(st) {
-    const them = other(st.turn);
-    if (!stillHas(st, them)) return []; // não haveria o que proibir
-    return [{ path: [], next: { ...st, bans: [...st.bans, { color: them, until: st.turnNo + 1 }] } }];
+    return [{ path: [], next: { ...st, bans: [...st.bans, { color: other(st.turn), until: st.turnNo + 1 }] } }];
   },
 
   marca(st) {
-    if (!stillHas(st, other(st.turn), ['escudo', 'trincheira'])) return []; // a marca não faria nada
     return foes(st, 'pnbrq').map((i) => tag(st, i, { marked: st.turnNo + 5 }));
   },
 
@@ -225,7 +222,7 @@ const GENERATORS = {
   },
 
   coroacao(st) {
-    return own(st, 'rb', free).map((i) => tag(st, i, { crown: st.turnNo }))
+    return own(st, 'rb', (p) => free(p) && !p.crown).map((i) => tag(st, i, { crown: st.turnNo }))
       .filter(({ path, next }) => legalMoves(next, { from: path[0] }).some((m) => m.crown)); // só se houver um lance de dama
   },
 
@@ -240,6 +237,23 @@ const GENERATORS = {
     return own(st, 'p', free).flatMap((i) => own(st, 'q', free).map((q) => swap(st, i, q)));
   },
 };
+
+/** Poderes que só atrapalham outros poderes: sem o que impedir, não fariam nada. */
+const POINTLESS = {
+  proibicao: (st) => !stillHas(st, other(st.turn)),
+  marca: (st) => !stillHas(st, other(st.turn), ['escudo', 'trincheira']),
+};
+
+/**
+ * Modo Chaos: onde a sorte pode colocar o efeito deste poder a favor de quem ACABOU de jogar: [{ path, state }].
+ * Os alvos e os prazos são os mesmos, como se ele tivesse usado o poder no turno que terminou. Só a
+ * Coroação, que vale durante um turno do dono, fica para o próximo turno dele.
+ */
+export function luckyUses(st, id) {
+  const turnNo = st.turnNo + (id === 'coroacao' ? 1 : -1);
+  return GENERATORS[id]({ ...st, turn: other(st.turn), turnNo })
+    .map(({ path, next }) => ({ path, state: { ...next, turn: st.turn, turnNo: st.turnNo } }));
+}
 
 /** Estado depois de usar o poder: marcado como gasto e, se gasta turno, com a vez passada. */
 function finish(st, id, next) {
@@ -260,7 +274,7 @@ const pawnsFit = (before, after, id) => after.board.every((p, i) => p?.type !== 
 /** Todas as formas LEGAIS de usar o poder agora: [{ path, mark, state }]. */
 export function powerActions(st, id) {
   const us = st.turn, isFree = getPower(id).free;
-  if (!isFree && inCheck(st)) return [];
+  if (POINTLESS[id]?.(st) || (!isFree && inCheck(st))) return [];
   const legal = ({ state }) => (isFree
     ? hasMoves(state)                                              // ainda precisa sobrar um lance normal
     : !inCheck(state, us) && !inCheck(state) && pawnsFit(st, state, id)); // não expõe o próprio rei nem dá xeque

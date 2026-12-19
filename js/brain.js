@@ -188,11 +188,11 @@ export class Brain {
    * se esta opção captura alguma coisa: a peça dele ficaria congelada no turno seguinte.
    */
   async ambush(st, o, depth) {
-    const i = taker(st, o);
-    if (i < 0 || o.state.board[i].type === 'k' || !st.vengeances.some((v) => v.color !== st.turn)) return 0;
+    const i = taker(st, o), piece = o.state.board[i]; // sem peça ali, era um peão com bomba que explodiu ao capturar
+    if (!piece || piece.type === 'k' || !st.vengeances.some((v) => v.color !== st.turn)) return 0;
     const options = new Set(legalMoves(st).map((m) => m.capSq).filter((x) => x != null)); // peças que ele pode capturar agora
     const board = o.state.board.slice();
-    board[i] = { ...board[i], frozen: st.turnNo + 2 };
+    board[i] = { ...piece, frozen: st.turnNo + 2 };
     const r = await this.unfold({ ...o.state, board }, depth);
     return r ? Math.max(0, soft(o.value) - soft(-r.cp)) / (options.size + 1) : 0;
   }
@@ -204,10 +204,10 @@ export class Brain {
     o.scare = use;
   }
 
-  /** Quanto o gelo, os portais e os veteranos mudam a nota deste lance em relação ao que o Stockfish sozinho acharia. */
+  /** Quanto o gelo, a Coroação, os portais e os veteranos mudam a nota deste lance em relação ao que o Stockfish sozinho acharia. */
   async #surprise(o, depth) {
     if (isPlain(o.state) && !lurks(o.state)) return 0;
-    const board = o.state.board.map((p) => p && { ...p, frozen: undefined, veteran: undefined });
+    const board = o.state.board.map((p) => p && { ...p, frozen: undefined, crown: undefined, veteran: undefined });
     const r = await this.evaluate({ ...o.state, board, portals: [] }, depth, { nest: 0 });
     return r ? o.value + r.cp : 0;
   }

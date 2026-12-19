@@ -27,10 +27,11 @@ export class Bot {
     return this.#engine;
   }
 
-  async prepare(level, withPowers) {
+  /** special: o bot tem poderes ou o modo é o Chaos. Numa partida comum, o cérebro só acorda se for preciso. */
+  async prepare(level, special) {
     this.level = level;
-    this.withPowers = withPowers;
-    if (withPowers) this.#wakeBrain(); else this.#sleepBrain();
+    this.special = special;
+    if (special) this.#wakeBrain(); else this.#sleepBrain();
     this.#ready = this.warmUp().configure(level);
     await this.#ready;
   }
@@ -70,8 +71,9 @@ export class Bot {
   /** Há um efeito que o Stockfish não entende, um poder para o bot usar ou um seu com que ele deva se preocupar? */
   #needsBrain(st, view) {
     if (view.odd.length || lurks(st)) return true;
-    const left = (color) => st.powers[color].some((p) => !p.used);
-    return this.withPowers && (left(st.turn) || (this.level.mind.guard && (left(other(st.turn)) || st.vengeances.length > 0)));
+    const foe = other(st.turn), left = (color) => st.powers[color].some((p) => !p.used);
+    const wary = this.level.mind.guard && (left(foe) || st.vengeances.some((v) => v.color === foe));
+    return this.special && (left(st.turn) || wary);
   }
 
   #wakeBrain() {

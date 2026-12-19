@@ -4,6 +4,7 @@ import { soft } from '../js/power-values.js';
 import { Engine, EnginePool } from '../js/engine.js';
 import { newGame, play, gameResult, sqName, other, legalMoves, engineView, hideSecrets, toUci, toFen } from '../js/rules.js';
 import { powerActions, LOCKED_TURNS } from '../js/power-rules.js';
+import { stir } from '../js/chaos.js';
 import { POWERS, MAX_POINTS, totalCost } from '../js/powers.js';
 
 const ALL = POWERS.map((p) => p.id).filter((id) => id !== 'portal'); // o bot não usa o Portal
@@ -60,8 +61,9 @@ async function train({ seed, ids = ALL, shallow = 5, deep = 9 }) {
  * Cada lado: { engine: {skill|elo}, go, kit: [ids], pool: [ids], mind }  (sem mind = não usa poderes;
  * sem kit = sorteia kits[lado] poderes entre os de pool, ou entre todos)
  * Sementes 2k e 2k+1 repetem a mesma abertura e os mesmos poderes com as cores trocadas.
+ * chaos: joga no modo Chaos; luck conta quantas vezes cada efeito saiu ou agiu.
  */
-async function match({ seed, a, b, kits = {}, sameKit = false }) {
+async function match({ seed, a, b, kits = {}, sameKit = false, chaos = false }) {
   const d = dice(seed >> 1), aWhite = seed % 2 === 0;
   const side = { w: aWhite ? 'a' : 'b', b: aWhite ? 'b' : 'a' };
   const cfg = { a, b }, kit = {};
@@ -72,12 +74,16 @@ async function match({ seed, a, b, kits = {}, sameKit = false }) {
     await players[k].configure({ engine: cfg[k].engine ?? {} });
   }
   let st = newGame({ w: kit[side.w], b: kit[side.b] });
-  const past = [st], log = [];
+  const past = [st], log = [], luck = {};
+  const finish = (next) => { // fim de um turno
+    st = chaos && !gameResult(next, [...past, next]) ? stir(next, d.next) : next;
+    past.push(st);
+    for (const e of st.events) { const k = e.effect ?? `${e.power} agiu`; luck[k] = (luck[k] ?? 0) + 1; }
+  };
   let winning = 0, ms = 0, turns = 0;
   for (let i = 0; i < 8; i++) { // abertura variada e equilibrada
     brain.begin();
-    st = play(st, humanMove((await brain.rank(st, 6)).filter((o, _, l) => o.value > l[0].value - 60), 40, d));
-    past.push(st);
+    finish(play(st, humanMove((await brain.rank(st, 6)).filter((o, _, l) => o.value > l[0].value - 60), 40, d)));
   }
   while (past.length < 300 && Math.abs(winning) < 8 && !gameResult(st, past)) {
     const us = st.turn, me = cfg[side[us]], legal = legalMoves(st), view = engineView(st, { legal }), seen = hideSecrets(st, us);
@@ -95,12 +101,11 @@ async function match({ seed, a, b, kits = {}, sameKit = false }) {
       log.push({ who: side[us], t: st.turnsDone[us] + 1, id, path: path.map((x) => (typeof x === 'number' ? sqName(x) : x)).join('>'), uci: plan.uci, gain: plan.gain, before: r.cp });
       st = action.state;
     }
-    if (st.turn === us) st = play(st, legalMoves(st).find((m) => toUci(m) === plan.uci));
-    past.push(st);
+    finish(st.turn === us ? play(st, legalMoves(st).find((m) => toUci(m) === plan.uci)) : st);
   }
   const end = gameResult(st, past);
   const loser = end === 'checkmate' ? side[st.turn] : winning > 0 ? 'b' : winning < 0 ? 'a' : null;
-  return { seed, kit, score: loser === 'b' ? 1 : loser === 'a' ? 0 : 0.5, end: end ?? (loser ? 'decidida' : 'longa'), plies: past.length - 1, log, ms: Math.round(ms / Math.max(1, turns)) };
+  return { seed, kit, score: loser === 'b' ? 1 : loser === 'a' ? 0 : 0.5, end: end ?? (loser ? 'decidida' : 'longa'), plies: past.length - 1, log, luck, pawns: st.board.filter((p) => p?.type === 'p').length, ms: Math.round(ms / Math.max(1, turns)) };
 }
 const players = {};
 function pickKit(d, n, pool = ALL) {

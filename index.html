@@ -68,6 +68,13 @@
         <p class="eyebrow">Nova partida</p>
         <h2 class="screen__title">Escolha seu oponente</h2>
       </div>
+      <div class="mode">
+        <div class="segmented" id="mode-picker" role="radiogroup" aria-label="Modo de jogo">
+          <button data-mode="classic" role="radio">Clássico</button>
+          <button data-mode="chaos" role="radio"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12c0-1.7 2.6-1.7 2.9.3.4 2.6-2.4 4.4-5 3.6-3.4-1-4.4-5-2.5-7.9C9.7 4.6 14.7 4.2 17.7 6.9c3.7 3.4 3.3 9.3-.3 12.6"/></svg> Chaos</button>
+        </div>
+        <p class="mode__note"><span id="mode-note"></span> <button class="link-btn" id="btn-effects">ver efeitos</button></p>
+      </div>
     </header>
 
     <div class="levels" id="levels" role="radiogroup" aria-label="Dificuldade"></div>
@@ -83,11 +90,11 @@
             <button data-color="b" role="radio"><img src="assets/pieces/bK.svg" alt=""> Pretas</button>
           </div>
         </div>
-        <div class="setup-block">
+        <div class="setup-block setup-block--powers">
           <p class="eyebrow">Seus poderes <button class="link-btn" data-goto="inventory">editar</button></p>
           <div class="mini-loadout" id="setup-loadout"></div>
         </div>
-        <div class="setup-block">
+        <div class="setup-block setup-block--powers">
           <p class="eyebrow">Poderes do bot</p>
           <div class="segmented" id="bot-powers-picker" role="radiogroup" aria-label="Poderes do bot">
             <button data-bot="off" role="radio">Sem poderes</button>
@@ -192,10 +199,12 @@
 
       <aside class="game__side">
         <div class="panel panel--status">
-          <div class="panel__head">
+          <div class="panel__head panel__head--row">
             <span class="eyebrow">Status</span>
+            <button class="chaos-tag" id="chaos-tag" title="Ver os efeitos"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12c0-1.7 2.6-1.7 2.9.3.4 2.6-2.4 4.4-5 3.6-3.4-1-4.4-5-2.5-7.9C9.7 4.6 14.7 4.2 17.7 6.9c3.7 3.4 3.3 9.3-.3 12.6"/></svg> Chaos</button>
           </div>
           <p class="status">Sua vez</p>
+          <ul class="luck" id="luck" aria-live="polite" aria-label="O que a sorte deu" title="Ver os efeitos"></ul>
         </div>
 
         <div class="panel panel--powers">
@@ -251,6 +260,27 @@
         <button class="ghost-btn" id="btn-review">Ver tabuleiro</button>
         <button class="ghost-btn" id="btn-result-menu">Menu</button>
       </div>
+    </div>
+  </div>
+
+  <div class="modal" id="modal-effects" hidden>
+    <div class="modal__card modal__card--wide">
+      <button class="sheet-close" data-close-effects aria-label="Fechar">✕</button>
+      <p class="eyebrow">Modo Chaos</p>
+      <h3>Os efeitos do jogo</h3>
+      <div class="effects">
+        <section class="is-good">
+          <h4>Positivos</h4>
+          <p>Depois do turno, caem em uma peça de quem jogou.</p>
+          <ul id="effects-good"></ul>
+        </section>
+        <section class="is-bad">
+          <h4>Negativos</h4>
+          <p>Depois do turno, caem em uma peça do adversário.</p>
+          <ul id="effects-bad"></ul>
+        </section>
+      </div>
+      <button class="ghost-btn" data-close-effects>Fechar</button>
     </div>
   </div>
 
