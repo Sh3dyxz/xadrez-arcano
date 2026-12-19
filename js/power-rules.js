@@ -202,8 +202,7 @@ const GENERATORS = {
   },
 
   veterano(st) {
-    // nem o poder nem a sorte do Chaos dão xeque: o rei inimigo não pode estar na frente
-    return own(st, 'p', (p) => !p.veteran).filter((i) => st.board[step(i, 0, forward(st.turn))]?.type !== 'k').map((i) => tag(st, i, { veteran: true }));
+    return own(st, 'p', (p) => !p.veteran).map((i) => tag(st, i, { veteran: true }));
   },
 
   trocainimiga(st) {
@@ -256,7 +255,8 @@ const POINTLESS = {
 export function luckyUses(st, id) {
   const turnNo = st.turnNo + (id === 'coroacao' ? 1 : -1);
   return GENERATORS[id]({ ...st, turn: other(st.turn), turnNo })
-    .map(({ path, next }) => ({ path, state: { ...next, turn: st.turn, turnNo: st.turnNo } }));
+    .map(({ path, next }) => ({ path, state: { ...next, turn: st.turn, turnNo: st.turnNo } }))
+    .filter(({ state }) => inCheck(state) === inCheck(st)); // um poder pode dar xeque; a sorte, não
 }
 
 /** Estado depois de usar o poder: marcado como gasto e, se gasta turno, com a vez passada. */
@@ -281,7 +281,7 @@ export function powerActions(st, id) {
   if (POINTLESS[id]?.(st) || (!isFree && inCheck(st))) return [];
   const legal = ({ state }) => (isFree
     ? hasMoves(state)                                              // ainda precisa sobrar um lance normal
-    : !inCheck(state, us) && !inCheck(state) && pawnsFit(st, state, id)); // não expõe o próprio rei nem dá xeque
+    : !inCheck(state, us) && pawnsFit(st, state, id)); // não expõe o próprio rei; dar xeque e mate, pode
   const list = GENERATORS[id]({ ...st, events: [] }).map(({ path, next, mark }) => ({
     path, mark: mark ?? { from: path[0], to: path[1] ?? path[0] }, state: finish(st, id, next),
   }));

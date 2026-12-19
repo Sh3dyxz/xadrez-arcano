@@ -222,8 +222,8 @@ export const POWERS = [
   },
   {
     id: 'coroacao', name: 'Coroação Temporária', cost: 4, free: true,
-    desc: 'Neste turno, uma torre ou bispo seu pode se mover como dama, até para capturar. O lance que só uma dama faria não pode dar xeque.',
-    foe: 'Por um turno, uma torre ou bispo dele se move como dama e pode capturar, mas sem dar xeque.',
+    desc: 'Neste turno, uma torre ou bispo seu pode se mover como dama, até para capturar.',
+    foe: 'Por um turno, uma torre ou bispo dele se move como dama e pode capturar.',
     steps: ['Escolha uma torre ou bispo'],
     icon: svg('<path stroke-dasharray="2.4 2.8" d="M5 15.5L3.5 5.5 8.5 9 12 3l3.5 6 5-3.5-1.5 10z"/><path d="M6 20h12"/>'),
   },
@@ -237,8 +237,8 @@ export const POWERS = [
   },
   {
     id: 'trocareal', name: 'Troca Real', cost: 6, free: false,
-    desc: 'Um peão seu e a sua dama trocam de casa, estejam onde estiverem. O peão pode parar na 1ª fileira, mas não na última, e a dama não pode chegar dando xeque.',
-    foe: 'Um peão dele e a dama dele trocam de casa, estejam onde estiverem. A dama não pode chegar dando xeque.',
+    desc: 'Um peão seu e a sua dama trocam de casa, estejam onde estiverem. O peão pode parar na 1ª fileira, mas não na última.',
+    foe: 'Um peão dele e a dama dele trocam de casa, estejam onde estiverem.',
     steps: ['Escolha o peão', 'Confirme na dama'],
     icon: svg('<path d="M3 12L2 4.5 5.5 7 8 3l2.5 4L14 4.5 13 12z"/><circle cx="18" cy="14" r="2.2"/><path d="M15 21h6M16 21l1-4.8M20 21l-1-4.8M4 16c0 3 2 5 6 5M8 18.5l2.2 2.5L8 23"/>'),
   },

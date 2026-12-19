@@ -315,12 +315,11 @@ const thaw = (st) => ({ ...st, board: st.board.map((p) => (p?.frozen ? { ...p, f
  * turno, o rei não pode ficar exposto por ela. Já a explosão de uma bomba pode abrir um xeque.
  */
 function strictMoves(st, { from = null, first = false } = {}) {
-  const us = st.turn, them = other(us), out = [];
+  const us = st.turn, out = [];
   const froze = st.powerThisTurn && st.lastPower[us] === 'congelar';
   for (const m of pseudoMoves(st, from)) {
     const next = endTurn(advance(st, m));
-    // o lance que só uma dama faria (Coroação Temporária) não pode dar xeque
-    if (inCheck(next, us) || (m.crown && inCheck(next, them))) continue;
+    if (inCheck(next, us)) continue;
     if (froze && freezes(explode(next))) continue;
     out.push(m);
     if (first) break;

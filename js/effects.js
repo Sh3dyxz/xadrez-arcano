@@ -28,7 +28,7 @@ export const EFFECTS = [
   },
   {
     id: 'crown', good: true, drawn: true, powers: ['coroacao'], name: 'Coroação Temporária', short: 'Coroação', got: 'ganhou a Coroação',
-    text: 'No próximo turno do dono, a torre ou o bispo também anda como dama, mas sem dar xeque com isso.',
+    text: 'No próximo turno do dono, a torre ou o bispo também anda como dama.',
   },
   {
     id: 'veteran', good: true, drawn: true, rare: true, powers: ['veterano'], name: 'Veterano', got: 'virou Veterano',

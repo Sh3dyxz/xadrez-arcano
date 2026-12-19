@@ -35,6 +35,8 @@ const lasts = (st) => st.walls.some((w) => w.until > st.turnNo) || st.board.some
 const SLOW = ['vinganca', 'veterano', 'bomba', 'divisao', 'portal', 'proibicao', 'marca'];
 /** Servem só para impedir o adversário de usar um poder. */
 const COUNTERS = ['proibicao', 'marca'];
+/** Estes dois são lentos, mas às vezes dão xeque na hora. */
+const checks = (st, id) => ['veterano', 'divisao'].includes(id) && powerActions(st, id).some((a) => inCheck(a.state));
 
 const best = (list) => list.reduce((a, b) => (b > a ? b : a), -Infinity);
 /** A nota de uma posição vista por quem jogou o lance até ela (um mate fica um lance mais longe). */
@@ -127,10 +129,10 @@ export class Brain {
     if (id === 'coroacao') return crownUses(st);
     if (getPower(id).free) return freeUses(st, id, normal);
     const uses = spendingUses(st, id);
-    // o veterano só ameaça algo na hora se já houver uma peça inimiga na frente dele
+    // o veterano só ameaça algo na hora se já houver uma peça inimiga (ou o rei) na frente dele
     return id !== 'veterano' ? uses : uses.filter(({ path: [i] }) => {
       const ahead = st.board[step(i, 0, forward(st.turn))];
-      return ahead && ahead.color !== st.turn && ahead.type !== 'k';
+      return ahead && ahead.color !== st.turn;
     });
   }
   async #glance(o, depth) {
@@ -176,7 +178,7 @@ export class Brain {
    * ganharia a mais do que com o melhor lance normal: { cost, use }. cost 0 = nada assusta.
    */
   async threat(st, depth) {
-    const none = { cost: 0, use: null }, ids = readyPowers(st).filter((id) => !SLOW.includes(id));
+    const none = { cost: 0, use: null }, ids = readyPowers(st).filter((id) => !SLOW.includes(id) || checks(st, id));
     if (!ids.length) return none;
     const normal = await this.rank(st, depth);
     if (!normal.length) return none;

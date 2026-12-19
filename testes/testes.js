@@ -108,10 +108,10 @@ await test('bloqueado nos 5 primeiros turnos, 1 uso por partida, 1 por turno', (
   const u = mv(mv(t, 'h2h3'), 'e8e7');
   eq([powerStatus(u, 'w', 'trincheira').ok, powerStatus(u, 'w', 'muralha').ok], [false, true]);
 });
-await test('em xeque: só poderes livres; poder não dá xeque nem expõe o próprio rei', () => {
+await test('em xeque: só poderes livres; poder pode dar xeque, mas não expõe o próprio rei', () => {
   const s = at('4k3/8/8/8/8/8/P3r3/4K2N w - - 0 1');
   eq(powerActions(s, 'passo'), []); eq(paths(s, 'trincheira'), ['a2']);
-  eq(paths(at('4k3/8/8/1N6/8/8/8/4K3 w - - 0 1'), 'metamorfose'), [], 'bispo em b5 daria xeque:');
+  const c = use(at('4k3/8/8/1N6/8/8/8/4K3 w - - 0 1'), 'metamorfose', 'b5'); eq(inCheck(c), true, 'bispo em b5 dá xeque:');
   eq(paths(at('4r1k1/8/8/8/8/4P3/8/4K3 w - - 0 1'), 'passo'), [], 'peão cravado:');
 });
 
@@ -126,14 +126,14 @@ await test('Passo Lateral e Recuo: sem recuperar o avanço duplo', () => {
 await test('Roque Tardio', () => {
   eq(paths(at('4k3/8/8/8/8/8/8/R3K2R w - - 0 1'), 'roque'), ['c1', 'g1']);
   eq(paths(at('5rk1/8/8/8/8/8/8/R3K2R w - - 0 1'), 'roque'), ['c1'], 'f1 atacada:');
-  eq(paths(at('3k4/8/8/8/8/8/8/R3K3 w - - 0 1'), 'roque'), [], 'torre em d1 daria xeque:');
+  eq(paths(at('3k4/8/8/8/8/8/8/R3K3 w - - 0 1'), 'roque'), ['c1'], 'torre em d1 dá xeque:');
   const t = use(at('4k3/8/8/8/8/8/8/4K2R w - - 0 1'), 'roque', 'g1'); eq([t.board[6].type, t.board[5].type], ['k', 'r']);
 });
 await test('Metamorfose e Promoção Antecipada', () => {
   eq(use(at('4k3/8/8/8/8/8/8/1N2K3 w - - 0 1'), 'metamorfose', 'b1').board[1].type, 'b');
   eq(paths(at('7k/8/P7/1P6/8/8/8/4K3 w - - 0 1'), 'promocao'), ['a6-b', 'a6-n']);
   eq(paths(at('4k3/8/8/8/8/p7/8/4K3 b - - 0 1'), 'promocao'), ['a3-b', 'a3-n']);
-  eq(paths(at('8/1k6/3P4/8/8/8/8/4K3 w - - 0 1'), 'promocao'), ['d6-b'], 'cavalo daria xeque:');
+  eq(paths(at('8/1k6/3P4/8/8/8/8/4K3 w - - 0 1'), 'promocao'), ['d6-b', 'd6-n'], 'cavalo dá xeque:');
 });
 await test('Salto: pula exatamente 1 peça própria e não captura', () => {
   eq(paths(at('7k/8/8/8/P7/P7/8/R3K3 w - - 0 1'), 'salto').filter((p) => p.startsWith('a1-a')), [], 'duas peças:');
@@ -214,14 +214,14 @@ const on = (st, sq) => st.board[sqIdx(sq)];
 
 await test('Trote: 1 casa reto, sem capturar', () => {
   eq(paths(at('4k3/8/8/8/1p6/1N6/8/4K3 w - - 0 1'), 'trote'), ['b3-a3', 'b3-b2', 'b3-c3']);
-  eq(paths(at('4k3/8/4N3/8/8/8/8/4K3 w - - 0 1'), 'trote'), ['e6-e5', 'e6-e7'], 'em d6 e f6 daria xeque:');
+  eq(paths(at('4k3/8/4N3/8/8/8/8/4K3 w - - 0 1'), 'trote'), ['e6-d6', 'e6-e5', 'e6-e7', 'e6-f6'], 'em d6 e f6 dá xeque:');
 });
 await test('Rastro: move, pode capturar e deixa uma muralha por 1 turno do adversário', () => {
   const s = at('4k3/8/8/8/p7/8/8/R3K3 w - - 0 1');
   eq(paths(s, 'rastro'), ['a1-a2', 'a1-a3', 'a1-a4', 'a1-b1', 'a1-c1', 'a1-d1']);
   const t = use(s, 'rastro', 'a1-a4'); eq([t.captured.b, t.walls.map((w) => sqName(w.sq)), t.turn], [['p'], ['a1'], 'b']);
   eq(mv(t, 'e8e7').walls, []);
-  eq(paths(at('4k3/8/8/8/8/8/8/R3K3 w - - 0 1'), 'rastro').includes('a1-a8'), false, 'daria xeque:');
+  eq(paths(at('4k3/8/8/8/8/8/8/R3K3 w - - 0 1'), 'rastro').includes('a1-a8'), true, 'dá xeque:');
   eq(paths(at('4k3/5R2/8/8/8/8/8/4K3 w - - 0 1'), 'rastro'), [], 'muralha ao lado do rei inimigo:');
 });
 await test('Lança: 2 casas na diagonal, com o meio vazio', () => {
@@ -301,13 +301,13 @@ await test('Portal: pode dar xeque, não serve ao rei, e peão não vai à ponta
 await test('Bate e Volta: captura e volta', () => {
   const s = at('7k/8/8/3q4/8/2N5/8/K7 w - - 0 1'); eq(paths(s, 'bateevolta'), ['c3-d5'], 'até a dama:');
   const t = use(s, 'bateevolta', 'c3-d5'); eq([on(t, 'c3').type, on(t, 'd5'), t.captured.b, t.turn], ['n', null, ['q'], 'b']);
-  eq(paths(at('3k4/8/8/3p4/8/2N5/8/K2R4 w - - 0 1'), 'bateevolta'), [], 'abriria um xeque:');
+  eq(paths(at('3k4/8/8/3p4/8/2N5/8/K2R4 w - - 0 1'), 'bateevolta'), ['c3-d5'], 'abre um xeque:');
 });
 await test('Cerco: encostada em 2 peças, sem contar o rei', () => {
   eq(paths(at('7k/8/8/3n4/2P1P3/8/8/K7 w - - 0 1'), 'cerco'), ['d5']);
   eq(paths(at('7k/8/8/3n4/2PK4/8/8/8 w - - 0 1'), 'cerco'), [], 'o rei não conta:');
   eq(paths(at('7k/8/8/3q4/2P1P3/8/8/K7 w - - 0 1'), 'cerco'), [], 'dama:');
-  eq(paths(at('3k4/8/8/3n4/2P1P3/8/8/K2R4 w - - 0 1'), 'cerco'), [], 'abriria um xeque:');
+  eq(paths(at('3k4/8/8/3n4/2P1P3/8/8/K2R4 w - - 0 1'), 'cerco'), ['d5'], 'abre um xeque:');
   let s = at('7k/8/8/3p4/2P1P3/8/8/K7 b - - 0 1'); s = mv(use(s, 'trincheira', 'd5'), 'h8g8'); eq(paths(s, 'cerco'), [], 'imune:');
 });
 await test('Veterano: captura reto para a frente até ser promovido', () => {
@@ -328,7 +328,14 @@ await test('Veterano: o rei inimigo não pode parar na frente dele', () => {
   yes(ucis(vet('8/8/8/4k3/8/4P3/8/K7 b - - 0 1', 'e3')).every((u) => u !== 'e5e4'), 'nem chegar por trás da casa');
   const c = vet('8/8/8/4k3/8/4P3/8/K7 w - - 0 1', 'e3'); eq(toSan(c, legalMoves(c).find((m) => toUci(m) === 'e3e4')), 'e4+', 'avançar até a frente do rei é xeque:');
   const d = mv(c, 'e3e4'); yes(inCheck(d) && ucis(d).every((u) => u.startsWith('e5')), 'o rei precisa sair'); eq(isPlain(d), false);
-  const v = at('8/8/8/4k3/4P3/8/8/K7 w - - 0 1'); eq([paths(v, 'veterano'), luckyDraws({ ...v, turn: 'b' }, getEffect('veteran')).length], [[], 0], 'virar Veterano não dá xeque:');
+  const v = at('8/8/8/4k3/4P3/8/8/K7 w - - 0 1'); eq([inCheck(use(v, 'veterano', 'e4')), luckyDraws({ ...v, turn: 'b' }, getEffect('veteran')).length], [true, 0], 'o poder dá xeque, a sorte do Chaos não:');
+});
+await test('poderes podem dar xeque-mate', () => {
+  const won = (s) => [inCheck(s), gameResult(s)], mate = [true, 'checkmate'];
+  eq(won(use(at('6k1/P4ppp/8/8/8/8/8/R5K1 w - - 0 1'), 'salto', 'a1-a8')), mate, 'Salto, por cima do próprio peão:');
+  eq(won(use(at('6rk/6pp/8/8/4N3/8/8/K7 w - - 0 1'), 'camelo', 'e4-f7')), mate, 'Cavalo Camelo, mate abafado:');
+  const b = use(at('6bk/7p/8/8/8/8/8/K1B5 w - - 0 1'), 'coroacao', 'c1');
+  eq([toSan(b, legalMoves(b).find((m) => toUci(m) === 'c1c3')).at(-1), ...won(mv(b, 'c1c3'))], ['#', ...mate], 'Coroação:');
 });
 await test('Troca Inimiga', () => {
   const s = at('7k/8/8/2pn4/8/8/8/K7 w - - 0 1'); eq(paths(s, 'trocainimiga'), ['c5-d5', 'd5-c5']);
@@ -355,10 +362,10 @@ await test('Guarda-Costas: contra poderes, en passant e Vingança', () => {
   let v = at('3r3k/8/8/8/8/3R4/4P3/K7 w - - 0 1'); const mark = (sq) => ({ ...v, vengeances: [{ color: 'w', piece: on(v, sq).id, until: 9 }] });
   eq(on(run(use(mark('d3'), 'guardacostas', 'd3-e2'), 'a1b1', 'd8d3'), 'd3').frozen, undefined); yes(on(run(use(mark('e2'), 'guardacostas', 'd3-e2'), 'a1b1', 'd8d3'), 'd3').frozen, 'o peão marcado caiu');
 });
-await test('Coroação Temporária: anda como dama neste turno, sem dar xeque com isso', () => {
+await test('Coroação Temporária: anda como dama neste turno, e pode dar xeque', () => {
   const s = at('7k/8/8/3p4/8/8/8/K4B2 w - - 0 1'); eq(paths(s, 'coroacao'), ['f1']);
   const t = use(s, 'coroacao', 'f1'); eq(['f1f7', 'f1b1', 'f1b5'].map((u) => ucis(t).includes(u)), [true, true, true]);
-  eq([ucis(t).includes('f1f6'), ucis(t).includes('f1f8')], [false, true], 'em f6 o bispo daria xeque, em f8 não:'); eq(on(mv(t, 'f1f7'), 'f7').crown, undefined, 'acaba no fim do turno:');
+  eq([ucis(t).includes('f1f6'), ucis(t).includes('f1f8')], [true, true], 'em f6 o bispo dá xeque:'); eq(on(mv(t, 'f1f7'), 'f7').crown, undefined, 'acaba no fim do turno:');
   const r = use(at('6k1/8/8/8/8/3n4/8/K4R2 w - - 0 1'), 'coroacao', 'f1'); eq([ucis(r).includes('f1d3'), ucis(r).includes('f1g1')], [true, true], 'captura na diagonal, e o xeque normal de torre vale:');
   eq(toSan(r, legalMoves(r).find((m) => toUci(m) === 'f1d3')), 'Rf1xd3');
   eq(paths(at('7k/8/8/8/8/8/PP6/RK6 w - - 0 1'), 'coroacao'), [], 'sem nenhum lance de dama:');
@@ -369,7 +376,7 @@ await test('Divisão: peão novo ao lado ou atrás, só com menos de 8', () => {
   eq(paths(at('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'), 'divisao'), [], '8 peões:');
   const s = at('7k/8/8/8/8/8/P7/K7 w - - 0 1'); s.captured.w = ['p']; const t = use(s, 'divisao', 'a2-b2');
   eq([t.captured.w, ucis(mv(t, 'h8g8')).includes('b2b4'), on(t, 'b2').id], [['p'], false, s.nextId], 'sem avanço duplo, e a contagem não muda:');
-  eq(paths(at('7k/5P2/8/8/8/8/8/K7 w - - 0 1'), 'divisao').includes('f7-g7'), false, 'em g7 daria xeque:');
+  eq(paths(at('7k/5P2/8/8/8/8/8/K7 w - - 0 1'), 'divisao').includes('f7-g7'), true, 'em g7 dá xeque:');
 });
 await test('Troca Real: peão e dama trocam, e o peão pode parar na 1ª fileira', () => {
   const s = at('7k/8/8/8/2P5/8/8/K2Q4 w - - 0 1'); eq(paths(s, 'trocareal'), ['c4-d1']);
@@ -377,7 +384,7 @@ await test('Troca Real: peão e dama trocam, e o peão pode parar na 1ª fileira
   t = mv(t, 'h8h7'); eq([ucis(t).includes('d1d2'), ucis(t).includes('d1d3')], [true, false], 'anda 1 casa, sem avanço duplo:');
   eq([paths(t, 'passo').some((p) => p.startsWith('d1')), engineView(t).fen.includes('P'), legalMoves(t).length - engineView(t).moves.length], [false, false, 1], 'o Stockfish vê sem ele:');
   eq(paths(at('3Q3k/2P5/8/8/8/8/8/K7 b - - 0 1'), 'trocareal'), []); eq(paths(at('3Q4/2P5/7k/8/8/8/8/K7 w - - 0 1'), 'trocareal'), [], 'última fileira:');
-  eq(paths(at('7k/8/8/7P/8/8/8/K2Q4 w - - 0 1'), 'trocareal'), [], 'a dama daria xeque:');
+  eq(paths(at('7k/8/8/7P/8/8/8/K2Q4 w - - 0 1'), 'trocareal'), ['h5-d1'], 'a dama dá xeque:');
 });
 await test('o que o Stockfish não entende sozinho fica separado para ser testado um a um', () => {
   const odd = (st) => engineView(st).odd.map(toUci).sort();
@@ -484,7 +491,7 @@ await test('Chaos: o efeito sorteado vale tanto quanto o do poder usado naquele 
 await test('Chaos: a Coroação sorteada vale no próximo turno do dono, e só nele', () => {
   const s = lucky(mv(chaotic(at('4k3/p7/8/3p4/8/8/8/K4B2 w - - 0 1')), 'a1b1'), 'crown', 'f1');
   eq([s.turn, on(s, 'f1').crown, s.turnNo + 1], ['b', s.turnNo + 1, on(s, 'f1').crown]); yes(lurks(s), 'o bot precisa saber que ela vem aí');
-  const t = mv(s, 'a7a6'); eq(['f1f6', 'f1c1', 'f1b5', 'f1f7'].map((u) => ucis(t).includes(u)), [true, true, true, false], 'em f7 daria xeque:');
+  const t = mv(s, 'a7a6'); eq(['f1f6', 'f1c1', 'f1b5', 'f1f7'].map((u) => ucis(t).includes(u)), [true, true, true, true], 'em f7 dá xeque:');
   eq(['f1f6', 'b1a1'].map((u) => ucis(run(t, u, 'a6a5')).some((x) => ['f1f5', 'f6f5', 'f6f1'].includes(x))), [false, false], 'acabou:');
   eq([paths(t, 'coroacao'), luckyDraws(s, getEffect('crown')).length], [[], 0], 'uma peça já coroada não é coroada de novo:');
   const b = lucky(mv(chaotic(at('k4b2/8/8/8/3P4/8/P7/4K3 b - - 0 1')), 'a8b8'), 'crown', 'f8'); yes(ucis(mv(b, 'a2a3')).includes('f8f4'), 'pretas');
@@ -668,6 +675,11 @@ await test('bot: enxerga o pulo pelo seu portal', async () => {
 await test('bot: sabe que a peça com Guarda-Costas não é de graça', async () => {
   const fen = '3r2k1/5ppp/8/8/8/3Q4/4PPPP/6K1 b - - 0 30'; eq((await decide(duel(fen, {}))).uci, 'd8d3', 'sem proteção, captura a dama:');
   yes((await decide(tweak(fen, (st, p) => { st.guards = [{ piece: p('d3').id, pawn: p('e2').id, until: st.turnNo }]; }))).uci !== 'd8d3', 'levaria só o peão e perderia a torre');
+});
+await test('bot: dá mate com um poder, e se defende do seu', async () => {
+  const d = await decide(duel('6rk/6pp/8/8/4N3/8/5PPP/6K1 w - - 0 30', { w: ['camelo'] })); eq(d.power, 'camelo e4-f7');
+  const s = duel('5r1k/6pp/8/8/4N3/8/5PPP/6K1 b - - 0 30', { w: ['camelo'] }); // com a torre em g8, o cavalo daria mate em f7
+  eq(gameResult(use(mv(s, 'f8g8'), 'camelo', 'e4-f7')), 'checkmate'); const { uci } = await decide(s, {}, 'f8g8'); yes(uci !== 'f8g8', 'caiu no mate');
 });
 await test('bot: tira a peça da frente do seu veterano', async () => {
   // com h3, o rei branco tem fuga: sem ela, largar a peça e ameaçar mate na última fileira também era bom

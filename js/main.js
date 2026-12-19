@@ -442,7 +442,7 @@ const EXPLAIN = {
   guard: (mine) => (mine ? 'Guarda-Costas: se o bot capturar esta peça, quem cai é o peão encostado nela.' : 'Guarda-Costas: se você capturar esta peça agora, leva só o peão encostado nela.'),
   guardian: () => 'Este peão é o Guarda-Costas de uma peça encostada nele.',
   vengeance: () => 'Vingança: se o bot capturar esta peça, a dele fica congelada.',
-  crown: (mine) => `Coroação: ${mine ? 'neste turno' : 'no próximo turno do bot'}, esta peça também anda como dama, mas sem dar xeque com isso.`,
+  crown: (mine) => `Coroação: ${mine ? 'neste turno' : 'no próximo turno do bot'}, esta peça também anda como dama.`,
   veteran: () => 'Veterano: este peão também captura reto para a frente, e o rei inimigo não pode parar ali.',
   marked: (mine, n) => `Marca do Caçador: esta peça não pode receber Escudo nem Trincheira por ${mine ? plural(n, 'turno seu', 'turnos seus') : plural(n, 'turno do bot', 'turnos do bot')}.`,
 };
@@ -975,9 +975,10 @@ const DRAW_TEXT = {
 function checkGameOver() {
   const result = gameResult(game.state, game.history.map((h) => h.state));
   if (!result) return;
+  const { power } = game.history.at(-1), by = power && !getPower(power).free ? ` com ${getPower(power).name}` : ''; // mate dado por um poder
   if (result !== 'checkmate') endGame('draw', 'Empate', DRAW_TEXT[result]);
-  else if (game.state.turn !== game.player) endGame('win', 'Vitória', `Xeque-mate! Você venceu o nível ${game.level.name}.`);
-  else endGame('lose', 'Derrota', 'Xeque-mate. O bot encontrou o caminho até seu rei.');
+  else if (game.state.turn !== game.player) endGame('win', 'Vitória', `Xeque-mate${by}! Você venceu o nível ${game.level.name}.`);
+  else endGame('lose', 'Derrota', `Xeque-mate${by}. O bot encontrou o caminho até seu rei.`);
 }
 /** Encerra a partida; o resultado aparece logo depois, para dar tempo de ver o último lance. */
 function endGame(...args) {
