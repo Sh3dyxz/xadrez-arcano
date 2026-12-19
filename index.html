@@ -94,7 +94,12 @@
             <strong><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12c0-1.7 2.6-1.7 2.9.3.4 2.6-2.4 4.4-5 3.6-3.4-1-4.4-5-2.5-7.9C9.7 4.6 14.7 4.2 17.7 6.9c3.7 3.4 3.3 9.3-.3 12.6"/></svg> Chaos</strong>
             <small>Sem poderes. A cada turno, a sorte dá um efeito a uma peça.</small>
           </button>
+          <button class="choice" data-mode="draft" role="radio">
+            <strong><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5h7v14h-7zM5.5 7.5L2.5 8.5l2.5 9M18.5 7.5l3 1-2.5 9"/></svg> Draft</strong>
+            <small>A cada 3 lances, cada lado escolhe 1 de 3 poderes sorteados.</small>
+          </button>
         </div>
+        <p class="choices__note" id="mode-note"></p>
       </section>
       <section>
         <p class="eyebrow">Tempo do relógio</p>
@@ -227,6 +232,7 @@
           <div class="panel__head panel__head--row">
             <span class="eyebrow">Status</span>
             <button class="chaos-tag" id="chaos-tag" title="Ver os efeitos"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12c0-1.7 2.6-1.7 2.9.3.4 2.6-2.4 4.4-5 3.6-3.4-1-4.4-5-2.5-7.9C9.7 4.6 14.7 4.2 17.7 6.9c3.7 3.4 3.3 9.3-.3 12.6"/></svg> Chaos</button>
+            <span class="draft-tag"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5h7v14h-7zM5.5 7.5L2.5 8.5l2.5 9M18.5 7.5l3 1-2.5 9"/></svg> Draft</span>
           </div>
           <p class="status">Sua vez</p>
           <ul class="luck" id="luck" aria-live="polite" aria-label="O que a sorte deu" title="Ver os efeitos"></ul>
@@ -240,6 +246,17 @@
             <button class="power-cancel" id="power-cancel" title="Cancelar (Esc)" hidden>Cancelar</button>
           </div>
         </div>
+
+        <!-- modo Draft: a escolha do poder, por cima dos painéis (o tabuleiro fica sempre à vista) -->
+        <section class="draft" id="draft" aria-label="Escolha um poder" hidden>
+          <header class="draft__head">
+            <p class="eyebrow">Draft</p>
+            <h3>Escolha um poder</h3>
+            <p id="draft-note"></p>
+          </header>
+          <div class="draft__options" id="draft-options"></div>
+          <p class="draft__desc" id="draft-desc"></p>
+        </section>
 
         <div class="panel panel--grow">
           <div class="panel__head panel__head--row">

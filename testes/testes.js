@@ -1,15 +1,16 @@
 // Abra http://localhost:8777/testes/index.html com o jogo rodando para conferir as regras.
 // Para rodar só alguns: ?so=Portal|Bomba (pedaços do nome, separados por |)
 import {
-  fromFen, newGame, legalMoves, play, endTurn, sqIdx, sqName, toUci, toSan, toFen, inCheck, isAttacked, kingSq, gameResult, engineView, isPlain, lurks, hasMoves, hideSecrets, other, relRank, NO_EFFECTS,
+  fromFen, newGame, legalMoves, play, endTurn, sqIdx, sqName, toUci, toSan, toFen, inCheck, isAttacked, kingSq, gameResult, engineView, isPlain, lurks, hasMoves, hideSecrets, other, relRank, canStillMate, NO_EFFECTS,
 } from '../js/rules.js';
 import { Clock, TIMES, clockText, turnBudget } from '../js/clock.js';
 import { powerActions, powerStatus } from '../js/power-rules.js';
 import { POWERS, MAX_POINTS, totalCost } from '../js/powers.js';
 import { EFFECTS, getEffect, effectOf } from '../js/effects.js';
 import { LUCK, luckyDraws, stir } from '../js/chaos.js';
+import { OPTIONS, draftable, deal, pick, picksNext, turnsLeft } from '../js/draft.js';
 import { Engine, EnginePool } from '../js/engine.js';
-import { Brain } from '../js/brain.js';
+import { Brain, priceOf } from '../js/brain.js';
 import { pickBotKit, holdValue } from '../js/power-values.js';
 import { LEVELS } from '../js/levels.js';
 import { Board } from '../js/board.js';
@@ -69,6 +70,23 @@ await test('relógio: como o tempo aparece', () => {
 await test('relógio: o bot pode gastar menos quanto menos tempo tem, e 60 segundos duram 100 lances', () => {
   eq([turnBudget(), turnBudget(600000), turnBudget(60000), turnBudget(100)], [Infinity, 24000, 2400, 40]);
   let left = 60000; for (let i = 0; i < 100; i++) left -= turnBudget(left); yes(left > 0, `acabou: ${left}`);
+});
+await test('relógio: pela regra da FIDE, o tempo só dá a vitória a quem ainda pode dar mate', () => {
+  // peças das brancas, peças das pretas: as brancas podem vencer? e as pretas?
+  for (const [fen, white, black] of [
+    ['4k3/8/8/8/8/8/8/4K2R w - - 0 1', true, false], ['4k3/8/8/8/8/8/8/4K2Q w - - 0 1', true, false],
+    ['4k3/8/8/8/8/8/4P3/4K3 w - - 0 1', true, false], ['4k3/8/8/8/8/8/8/4KN2 w - - 0 1', false, false],
+    ['4k3/8/8/8/8/8/8/4KB2 w - - 0 1', false, false], ['4k3/8/8/8/8/8/8/4KNN1 w - - 0 1', true, false],
+    ['4k3/8/8/8/8/8/8/4KBN1 w - - 0 1', true, false], ['4k3/p7/8/8/8/8/8/4KN2 w - - 0 1', true, true],
+    ['3qk3/8/8/8/8/8/8/4KN2 w - - 0 1', false, true], ['r3k3/8/8/8/8/8/8/4KN2 w - - 0 1', true, true],
+    ['4kn2/8/8/8/8/8/8/4KN2 w - - 0 1', true, true], ['4k3/p7/8/8/8/8/8/4KB2 w - - 0 1', true, true],
+    ['r3k3/8/8/8/8/8/8/4KB2 w - - 0 1', false, true], ['3qk3/8/8/8/8/8/8/4KB2 w - - 0 1', false, true],
+    ['4kn2/8/8/8/8/8/8/4KB2 w - - 0 1', true, true],
+    ['2b1k3/8/8/8/8/8/8/4KB2 w - - 0 1', false, false], ['4kb2/8/8/8/8/8/8/4KB2 w - - 0 1', true, true], // mesma cor de casa, cores diferentes
+    ['4k3/8/8/8/8/8/8/2B1KB2 w - - 0 1', true, false],
+  ]) { const s = fromFen(fen); eq([canStillMate(s, 'w'), canStillMate(s, 'b')], [white, black], fen); }
+  const s = at('4k3/8/8/8/8/8/8/4K2R b - - 0 1'); eq(canStillMate(s, 'b'), false, 'sem peão para trazer de volta:');
+  s.captured.b.push('p'); eq(canStillMate(s, 'b'), true, 'com Renascimento disponível:');
 });
 await test('empate por repetição', () => {
   let s = newGame(); const h = [s];
@@ -292,14 +310,25 @@ await test('Cerco: encostada em 2 peças, sem contar o rei', () => {
   eq(paths(at('3k4/8/8/3n4/2P1P3/8/8/K2R4 w - - 0 1'), 'cerco'), [], 'abriria um xeque:');
   let s = at('7k/8/8/3p4/2P1P3/8/8/K7 b - - 0 1'); s = mv(use(s, 'trincheira', 'd5'), 'h8g8'); eq(paths(s, 'cerco'), [], 'imune:');
 });
-await test('Veterano: captura reto para a frente, menos o rei, até ser promovido', () => {
+await test('Veterano: captura reto para a frente até ser promovido', () => {
   let s = at('7k/8/8/4p3/4P3/8/8/K7 w - - 0 1'); eq(ucis(s).includes('e4e5'), false);
   s = mv(use(s, 'veterano', 'e4'), 'h8g8'); eq([ucis(s).includes('e4e5'), toSan(s, legalMoves(s).find((m) => toUci(m) === 'e4e5'))], [true, 'exe5']);
   eq(mv(s, 'e4e5').captured.b, ['p']);
   let k = at('8/8/8/4k3/4P3/8/8/K7 w - - 0 1'); k = { ...k, board: k.board.map((p) => (p?.type === 'p' ? { ...p, veteran: true } : p)) };
-  eq([ucis(k).includes('e4e5'), inCheck(k, 'b')], [false, false], 'rei à frente:');
+  eq([ucis(k).includes('e4e5'), inCheck(k, 'b')], [false, true], 'rei à frente:');
   let q = at('4n2k/4P3/8/8/8/8/8/K7 w - - 0 1'); q = { ...q, board: q.board.map((p) => (p?.type === 'p' ? { ...p, veteran: true } : p)) };
   eq(ucis(q).filter((u) => u.startsWith('e7')).sort(), ['e7e8b', 'e7e8n', 'e7e8q', 'e7e8r'], 'captura e promove:'); eq(on(mv(q, 'e7e8q'), 'e8').veteran, undefined);
+});
+await test('Veterano: o rei inimigo não pode parar na frente dele', () => {
+  const vet = (fen, sq) => { const s = at(fen); s.board[sqIdx(sq)].veteran = true; return s; };
+  const a = '8/8/4k3/8/4P3/8/8/K7 b - - 0 1'; eq([ucis(at(a)).includes('e6e5'), ucis(vet(a, 'e4')).includes('e6e5')], [true, false], 'casa vazia:');
+  const b = '8/8/4k3/4N3/4P3/8/8/K7 b - - 0 1'; eq([ucis(at(b)).includes('e6e5'), ucis(vet(b, 'e4')).includes('e6e5')], [true, false], 'peça protegida por ele:');
+  yes(ucis(vet('8/8/8/8/3Pk3/8/8/K7 b - - 0 1', 'd4')).includes('e4d4'), 'o rei ainda pode capturar o peão');
+  yes(!ucis(vet('k7/8/8/4p3/8/4K3/8/8 w - - 0 1', 'e5')).includes('e3e4'), 'o veterano das pretas olha para baixo');
+  yes(ucis(vet('8/8/8/4k3/8/4P3/8/K7 b - - 0 1', 'e3')).every((u) => u !== 'e5e4'), 'nem chegar por trás da casa');
+  const c = vet('8/8/8/4k3/8/4P3/8/K7 w - - 0 1', 'e3'); eq(toSan(c, legalMoves(c).find((m) => toUci(m) === 'e3e4')), 'e4+', 'avançar até a frente do rei é xeque:');
+  const d = mv(c, 'e3e4'); yes(inCheck(d) && ucis(d).every((u) => u.startsWith('e5')), 'o rei precisa sair'); eq(isPlain(d), false);
+  const v = at('8/8/8/4k3/4P3/8/8/K7 w - - 0 1'); eq([paths(v, 'veterano'), luckyDraws({ ...v, turn: 'b' }, getEffect('veteran')).length], [[], 0], 'virar Veterano não dá xeque:');
 });
 await test('Troca Inimiga', () => {
   const s = at('7k/8/8/2pn4/8/8/8/K7 w - - 0 1'); eq(paths(s, 'trocainimiga'), ['c5-d5', 'd5-c5']);
@@ -490,6 +519,74 @@ await test('Chaos: lances e poderes mantêm o modo, e a partida salva volta igua
 });
 
 // ---------- o cérebro de poderes ----------
+// ---------- modo Draft ----------
+/** Joga uma sequência de lances; no fim de cada turno faz como a partida: sorteia, se for hora, e quem está na vez escolhe. */
+const drafting = (st, moves, choose = (s) => s.offer.ids[0], random = Math.random) => moves.split(' ').reduce((s, u) => {
+  const n = deal(mv(s, u), random); return n.offer ? pick(n, choose(n)) : n;
+}, st);
+const drafted = (fen) => ({ ...(fen ? fromFen(fen) : newGame()), draft: true });
+/** As brancas acabaram de chegar à primeira escolha. */
+const due = () => mv(drafting(drafted(), 'g1f3 g8f6 f3g1 f6g8 g1f3'), 'g8f6');
+const held = (st) => ['w', 'b'].map((c) => st.powers[c].map((p) => p.id + (p.used ? ' usado' : '')).join());
+await test('Draft: cada jogador escolhe nos turnos 4, 7, 10..., e vale por 3 turnos', () => {
+  let s = drafted(); const offers = [], moves = ['g1f3', 'g8f6', 'f3g1', 'f6g8'];
+  for (let k = 0; k < 26; k++) {
+    s = deal(mv(s, moves[k % 4]));
+    if (!s.offer) continue;
+    offers.push(s.turn + (s.turnsDone[s.turn] + 1));
+    eq([s.offer.ids.length, new Set(s.offer.ids).size, s.powers[s.turn]], [OPTIONS, OPTIONS, []], 'oferta:');
+    s = pick(s, s.offer.ids[k % 3]);
+    eq([s.offer, s.powers[s.turn].length, turnsLeft(s, s.turn)], [null, 1, 3], 'escolha:');
+  }
+  eq(offers.join(' '), 'w4 b4 w7 b7 w10 b10 w13 b13');
+});
+await test('Draft: o poder que não foi usado se perde na escolha seguinte', () => {
+  const take = (id) => () => id, a = drafting(drafted(), 'g1f3 g8f6 f3g1 f6g8 g1f3 g8f6', take('escudo'));
+  eq(held(a), ['escudo', '']);
+  const b = drafting(a, 'f3g1 f6g8 g1f3 g8f6 b1c3', take('congelar')); // falta 1 lance das pretas para a nova escolha das brancas
+  eq([held(b), picksNext(b, 'w'), turnsLeft(b, 'b')], [['escudo', 'congelar'], true, 1]);
+  const c = mv(b, 'b8c6'); eq([c.offer, held(c), picksNext(c, 'b')], [{ ids: [], lost: 'escudo' }, ['', 'congelar'], true]);
+  const d = mv(pick(deal(c), 'passo'), 'c3b1'); eq([d.offer.lost, held(d)], ['congelar', ['passo', '']], 'depois é a vez das pretas:');
+  // usado a tempo: nada se perde, e o efeito continua no tabuleiro depois da escolha
+  const e = use(a, 'escudo', 'f3'); eq(held(e), ['escudo usado', '']); eq(powerStatus(e, 'w', 'escudo').reason, 'Já usado. Espere a próxima escolha.');
+  let f = e; while (f.offer === null || f.turn !== 'w') { if (f.offer) f = pick(deal(f), 'passo'); f = mv(f, ucis(f).find((u) => /^[ab]/.test(u))); }
+  eq([f.turnsDone.w, f.offer.lost], [6, null], 'usado não conta como perdido:');
+});
+await test('Draft: sem espera até o 6º turno, e a Proibição serve mesmo antes da escolha do adversário', () => {
+  const s = pick(deal(due()), 'proibicao');
+  eq([s.turnsDone.w, picksNext(s, 'b'), powerStatus(s, 'w', 'proibicao').ok], [3, true, true]);
+  const n = pick(deal(mv(powerActions(s, 'proibicao')[0].state, 'b1c3')), 'escudo'); yes(!powerStatus(n, 'b', 'escudo').ok, 'a Proibição deveria valer para o poder novo');
+  yes(powerStatus(mv(mv(n, 'b8c6'), 'c3b1'), 'b', 'escudo').ok, 'e acabar no turno seguinte');
+  yes(!powerStatus(fromFen('4k3/p7/8/8/8/8/P7/4K3 w - - 0 1', { w: ['passo'], b: [] }), 'w', 'passo').ok, 'no modo Clássico a espera continua');
+});
+await test('Draft: o sorteio é justo, e um é independente do outro', () => {
+  const s = due(), can = draftable(s), count = {};
+  for (let k = 0; k < 6000; k++) for (const id of deal(s).offer.ids) count[id] = (count[id] ?? 0) + 1;
+  eq(Object.keys(count).sort(), [...can].sort()); const fair = 6000 * OPTIONS / can.length;
+  for (const id of can) yes(Math.abs(count[id] - fair) < 6 * Math.sqrt(fair), `${id}: ${count[id]}, o justo seria ${fair}`);
+  yes(!can.includes('roque') && !can.includes('renascimento') && !can.includes('marca') && !can.includes('divisao'), `sem uso possível: ${can}`);
+});
+await test('Draft: todo poder que já pode ser usado pode ser sorteado', () => {
+  let seed = 3; const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
+  for (let g = 0; g < 12; g++) {
+    let s = newGame({ w: ALL, b: ALL });
+    for (let k = 0; k < 90 && !gameResult(s); k++) {
+      const can = draftable(s); yes(can.length >= OPTIONS, `só ${can} em ${toFen(s)}`);
+      if (k % 3 === 0 && !inCheck(s)) for (const id of ALL) if (!can.includes(id)) {
+        // o Roque Tardio também aceita um roque que ainda é normal: esse não precisa de poder
+        const normal = id === 'roque' ? legalMoves(s).filter((m) => m.castle).length : 0;
+        yes(powerActions(s, id).length <= normal, `${id} serviria em ${toFen(s)}`);
+      }
+      const l = ucis(s); s = mv(s, l[rnd(l.length)]);
+    }
+  }
+});
+await test('Draft: partida salva no meio da escolha não sorteia de novo', () => {
+  const s = deal(due()), back = JSON.parse(JSON.stringify(s));
+  eq([back.offer, back.draft, back.powers], [s.offer, true, s.powers]); eq(held(pick(back, back.offer.ids[2]))[0], s.offer.ids[2]);
+  eq([newGame().draft, mv(newGame(), 'e2e4').offer], [undefined, undefined], 'nos outros modos nada muda:');
+});
+
 const pool = new EnginePool(4), brain = new Brain(pool);
 const MIND = { ...LEVELS.find((l) => l.id === 'mestre').mind, time: 60000, strict: true }; // a configuração real, sem pressa
 /** Posição com poderes só de alguns: kit = { w: [...], b: [...] }. */
@@ -599,6 +696,21 @@ await test('bot no Chaos: peão com bomba que captura e explode, diante de uma V
   });
   const { uci } = await decide(hideSecrets(s, 'b'), {}, 'd5e4'); eq(uci, 'd5e4', 'o peão explodiria de qualquer jeito:');
 });
+await test('bot no Draft: escolhe o poder que mais ajuda agora', async () => {
+  const offered = (fen, ids) => ({ ...duel(fen, {}), draft: true, turnsDone: { w: 9, b: 9 }, offer: { ids, lost: null } });
+  const choose = (s, extra = {}) => brain.draft(hideSecrets(s, 'b'), { mind: { ...LEVELS[4].mind, time: 60000, ...extra } });
+  const quiet = '6k1/5ppp/8/4n3/8/8/5PPP/1N4K1 b - - 0 30', ids = ['camelo', 'portal', 'congelar'];
+  eq(await choose(offered(quiet, ids)), 'congelar', 'nada para ganhar agora, fica com o que mais costuma render:');
+  eq(await choose(offered('6k1/5ppp/8/4n3/1Q6/8/5PPP/1N4K1 b - - 0 30', ids)), 'camelo', 'o cavalo de e5 captura a dama de b4:');
+  for (let k = 0; k < 30; k++) yes((await choose(offered(quiet, ['portal', 'recuo', 'passo']), { notice: 0 })) !== 'portal', 'o bot não sabe usar o Portal');
+});
+await test('bot no Draft: prestes a perder o poder, usa com um ganho que antes não bastava', async () => {
+  // no último dos 3 turnos, guardar não vale nada; no primeiro, ainda vale
+  const s = { ...duel('6k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 30', { b: ['escudo'] }), draft: true };
+  const price = (done) => priceOf({ ...s, turnsDone: { w: done, b: done } }, 'escudo', 0);
+  yes(price(9) > price(10) && price(10) > 0, `${price(9)} ${price(10)}`); eq(price(11), 0);
+  yes(price(9) < priceOf({ ...s, draft: false, turnsDone: { w: 9, b: 9 } }, 'escudo', 0), 'no Clássico guardar vale mais');
+});
 await test('preço dos poderes: cai com o tempo e quando a partida está decidida', () => {
   yes(holdValue('congelar', 6) > holdValue('congelar', 30), 'tempo'); yes(holdValue('escudo', 10, 0) > holdValue('escudo', 10, -900), 'decidida');
   for (const p of POWERS) for (const t of [5, 6, 7, 11, 12, 30, 45, 90]) yes(holdValue(p.id, t) >= 0 && holdValue(p.id, t) < 400, `${p.id} ${t}`);
@@ -697,18 +809,19 @@ touchTest('efeitos: o nome aparece na peça, e nas pontas não sai do tabuleiro'
 });
 
 // ---------- partidas aleatórias com o Stockfish de verdade ----------
-const stats = { turnos: 0, poderes: {}, sorteios: {}, comMuralha: 0, semVisao: 0, visaoParcial: 0 };
-await test('partidas aleatórias, poderes dos dois lados, com e sem Chaos: estado coerente e Stockfish sempre responde', async () => {
+const stats = { turnos: 0, poderes: {}, sorteios: {}, draft: {}, comMuralha: 0, semVisao: 0, visaoParcial: 0 };
+await test('partidas aleatórias, poderes dos dois lados, nos três modos: estado coerente e Stockfish sempre responde', async () => {
   const crew = new EnginePool(4); let crashed = 0;
   let seed = 7; const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
   for (let g = 0; g < 60; g++) {
-    let s = { ...newGame({ w: ALL, b: ALL }), chaos: g % 3 === 2 };
+    // um terço no Chaos e um quarto no Draft (onde só valem os poderes escolhidos no caminho)
+    const draft = g % 4 === 1; let s = draft ? drafted() : { ...newGame({ w: ALL, b: ALL }), chaos: g % 3 === 2 };
     const h = [s];
     for (let k = 0; k < 120 && !gameResult(s, h); k++) {
       const us = s.turn;
       yes(!isAttacked(s, kingSq(s, other(us)), us) || s.events.some((e) => e.power === 'bomba'), `rei capturável: ${toFen(s)}`);
       // o que o bot faria: avaliar a posição atual e alguns usos de poderes
-      const ready = ALL.map((id) => [id, powerStatus(s, us, id)]).filter(([, x]) => x.ok);
+      const ready = (draft ? s.powers[us].map((p) => p.id) : ALL).map((id) => [id, powerStatus(s, us, id)]).filter(([, x]) => x.ok);
       const peek = ready.length ? Array.from({ length: 3 }, () => { const x = ready[rnd(ready.length)][1].actions; return x[rnd(x.length)].state; }) : [];
       const answers = await Promise.all([s, ...peek].map(async (x) => {
         const legal = ucis(x), view = engineView(x);
@@ -732,6 +845,10 @@ await test('partidas aleatórias, poderes dos dois lados, com e sem Chaos: estad
         s = stir(s, () => rnd(1e6) / 1e6); const luck = s.events.find((e) => e.power === 'chaos');
         if (luck) stats.sorteios[luck.effect] = (stats.sorteios[luck.effect] || 0) + 1;
         eq(gameResult(s), null, 'a sorte terminou a partida:');
+      }
+      if (s.offer && !gameResult(s, [...h, s])) {
+        const { lost } = s.offer, k2 = lost ? 'perdidos' : 'nada a perder'; stats.draft[k2] = (stats.draft[k2] || 0) + 1;
+        s = deal(s, () => rnd(1e6) / 1e6); eq(new Set(s.offer.ids).size, OPTIONS, 'opções:'); s = pick(s, s.offer.ids[rnd(OPTIONS)]);
       }
       h.push(s); stats.turnos++;
       eq(s.board.filter((p) => p?.type === 'k').length, 2, 'reis:');

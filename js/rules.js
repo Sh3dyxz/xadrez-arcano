@@ -7,7 +7,10 @@
 // Casas são números de 0 (a1) a 63 (h8). Peça: { id, type, color, hasMoved } e, às vezes:
 //   shield, trench, frozen, marked, crown: último turno em que o efeito ainda vale
 //   bomb: turno no fim do qual o peão explode
-//   veteran: true se o peão também captura reto para a frente
+//   veteran: true se o peão também captura (e ataca) reto para a frente
+
+/** Modo Draft (ver draft.js): a cada quantos turnos cada jogador escolhe um poder novo. */
+export const DRAFT_TURNS = 3;
 
 export const sqName = (i) => 'abcdefgh'[i & 7] + ((i >> 3) + 1);
 export const sqIdx = (s) => 'abcdefgh'.indexOf(s[0]) + (+s[1] - 1) * 8;
@@ -113,11 +116,16 @@ export function attacksFrom(st, i) {
   return steps.map(([f, r]) => step(i, f, r)).filter((t) => t >= 0 && !isWall(st, t));
 }
 
+/** A casa logo à frente do Peão Veterano em i, que ele também ataca; -1 se a peça não for um. */
+const veteranHit = (st, i) => (st.board[i]?.veteran ? step(i, 0, forward(st.board[i].color)) : -1);
+
 /** A casa está atacada pela cor "by"? Olha da casa para fora, até achar quem ataca. */
 export function isAttacked(st, sq, by) {
   const foe = (t) => (t >= 0 && st.board[t]?.color === by ? st.board[t].type : '');
   for (const [f, r] of KNIGHT) if (foe(step(sq, f, r)) === 'n') return true;
   for (const f of [-1, 1]) if (foe(step(sq, f, -forward(by))) === 'p') return true;
+  const behind = step(sq, 0, -forward(by));
+  if (foe(behind) === 'p' && st.board[behind].veteran) return true;
   for (const [f, r] of ALL8) {
     let t = step(sq, f, r);
     if (foe(t) === 'k') return true;
@@ -260,7 +268,7 @@ export function endTurn(st) {
     if (!p || !TIMED.some((k) => p[k])) continue;
     const q = { ...p };
     // quem tem escudo e ataca o rei inimigo perde o escudo na hora
-    if (q.shield && attacksFrom(st, i).includes(kingSq(st, other(p.color)))) delete q.shield;
+    if (q.shield && [...attacksFrom(st, i), veteranHit(st, i)].includes(kingSq(st, other(p.color)))) delete q.shield;
     for (const k of TIMED) if (q[k] <= st.turnNo) delete q[k];
     if (board === st.board) board = board.slice();
     board[i] = q;
@@ -274,6 +282,11 @@ export function endTurn(st) {
     powerThisTurn: false,
   };
   for (const k of LASTING) if (st[k].length) next[k] = st[k].filter((x) => x.until > st.turnNo);
+  if (st.draft) { // na hora da escolha, o poder que não foi usado se perde
+    const us = next.turn, done = next.turnsDone[us], time = done > 0 && done % DRAFT_TURNS === 0;
+    next.offer = time ? { ids: [], lost: next.powers[us].find((p) => !p.used)?.id ?? null } : null;
+    if (time) next.powers = { ...next.powers, [us]: [] };
+  }
   if (next.guards.length) next.guards = next.guards.filter((g) => together(next, g));
   return next;
 }
@@ -343,6 +356,26 @@ export function positionKey(st) {
 
 /** Com um Renascimento ainda disponível, um peão pode voltar: a partida não está morta. */
 const revives = (st, c) => st.captured[c].includes('p') && st.powers[c].some((p) => p.id === 'renascimento' && !p.used);
+
+/**
+ * O tempo do adversário acabou: esta cor vence? Regra da FIDE (6.9): não, se ela não tem como dar xeque-mate
+ * por nenhuma sequência de lances legais, nem com a ajuda dele. Aí é empate.
+ */
+export function canStillMate(st, color) {
+  if (revives(st, color)) return true;
+  const own = [], foe = [], shades = new Set();
+  st.board.forEach((p, i) => {
+    if (!p || p.type === 'k') return;
+    (p.color === color ? own : foe).push(p.type);
+    if (p.type === 'b') shades.add(((i & 7) + (i >> 3)) % 2);
+  });
+  if (!own.length) return false;
+  if (own.some((t) => 'prq'.includes(t)) || (own.includes('n') && own.length > 1)) return true;
+  // só um cavalo: precisa que outra peça do adversário tire casas do próprio rei, e a dama não consegue
+  if (own[0] === 'n') return foe.some((t) => t !== 'q');
+  // só bispos: precisa de alguém que ocupe as casas da outra cor
+  return shades.size > 1 || foe.some((t) => t === 'p' || t === 'n');
+}
 
 function insufficientMaterial(st) {
   if (revives(st, 'w') || revives(st, 'b')) return false;
@@ -430,7 +463,9 @@ export function isPlain(st) {
   if (st.portals.some((o) => o.color === us && o.squares.some((i) => st.board[i]?.color === us))) return false;
   const odd = (p, i) => p.shield || p.trench || p.frozen || p.crown || doomed(st, p, i) || misplaced(p, i)
     || (p.veteran && p.color === us && st.board[step(i, 0, forward(us))]);
-  return !st.board.some((p, i) => p && odd(p, i)) && !inCheck(st, other(us))
+  // um veterano inimigo tira do nosso rei uma casa que o Stockfish acha livre
+  const king = kingSq(st, us), barred = (p, i) => p.veteran && p.color !== us && [king, ...neighbors(king)].includes(veteranHit(st, i));
+  return !st.board.some((p, i) => p && (odd(p, i) || barred(p, i))) && !inCheck(st, other(us))
     && armyExcess(st.board, 'w') <= 0 && armyExcess(st.board, 'b') <= 0;
 }
 

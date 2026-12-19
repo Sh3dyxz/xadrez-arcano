@@ -3,13 +3,14 @@ import { MATE } from './engine.js';
 import { Board, pieceUrl } from './board.js';
 import { LEVELS, getLevel } from './levels.js';
 import { POWERS, MAX_POINTS, getPower, totalCost } from './powers.js';
-import { powerActions, powerStatus, LOCKED_TURNS } from './power-rules.js';
+import { powerActions, powerStatus, lockedTurns, LOCKED_TURNS } from './power-rules.js';
 import { EFFECTS, getEffect, effectOf } from './effects.js';
 import { stir } from './chaos.js';
+import { deal, pick, turnsLeft, picksNext } from './draft.js';
 import { Clock, TIMES, clockText, turnBudget } from './clock.js';
 import { pickBotKit } from './power-values.js';
 import {
-  newGame, legalMoves, play, toSan, toUci, inCheck, kingSq, gameResult, sqName, sqIdx, other, NO_EFFECTS,
+  newGame, legalMoves, play, toSan, toUci, inCheck, kingSq, gameResult, canStillMate, sqName, sqIdx, other, NO_EFFECTS, DRAFT_TURNS,
 } from './rules.js';
 import { sfx, setSound } from './sound.js';
 import { load, store } from './store.js';
@@ -29,7 +30,7 @@ const defaults = {
   color: 'w',
   loadout: [], // ids dos poderes equipados
   botPowers: true, // o bot joga com 3 poderes?
-  chaos: false, // modo Chaos? (ver chaos.js)
+  mode: 'classic', // ou 'chaos' (ver chaos.js) ou 'draft' (ver draft.js)
   minutes: 0, // tempo de cada lado no relógio; 0 = sem tempo (ver clock.js)
   sound: true,
   hints: true,
@@ -39,6 +40,8 @@ const defaults = {
 const save = Object.assign({}, defaults, load(SAVE_KEY));
 save.loadout = [...new Set(save.loadout)].filter(getPower);
 while (totalCost(save.loadout) > MAX_POINTS) save.loadout.pop();
+if (save.chaos) save.mode = 'chaos'; // versão antiga: só havia dois modos
+delete save.chaos;
 if (!TIMES.includes(save.minutes)) save.minutes = defaults.minutes;
 const persist = () => store(SAVE_KEY, save);
 
@@ -53,7 +56,7 @@ function show(name) {
   if (name === 'inventory') parent.inventory = currentScreen() === 'match' ? 'match' : 'menu';
   $$('.screen').forEach((s) => s.classList.toggle('is-active', s.dataset.screen === name));
   document.body.classList.toggle('in-game', name === 'game');
-  tintChaos(name === 'game' && game.state.chaos);
+  tint(name === 'game' ? modeOf(game.state) : 'classic');
   if (name === 'menu') renderMenu();
   if (name === 'setup') renderLevels();
   if (name === 'match') renderMatchSetup();
@@ -62,8 +65,14 @@ function show(name) {
   if (name !== 'menu' && !history.state?.inside) setHistory('pushState', { inside: true });
   else if (name === 'menu' && history.state?.inside) { goingBack = true; history.back(); }
 }
-/** As cores do modo Chaos, na escolha de partida e durante o jogo. */
-const tintChaos = (on) => document.body.classList.toggle('is-chaos', !!on);
+const MODES = {
+  classic: { name: 'Clássico', tag: '', rule: 'Com os poderes que cada lado trouxer.' },
+  chaos: { name: 'Chaos', tag: ' · Chaos', rule: 'Sem poderes. A cada turno, a sorte dá um efeito a uma peça.' },
+  draft: { name: 'Draft', tag: ' · Draft', rule: `A cada ${DRAFT_TURNS} lances, cada lado escolhe 1 de 3 poderes sorteados e tem ${DRAFT_TURNS} lances para usá-lo.` },
+};
+const modeOf = (st) => (st.chaos ? 'chaos' : st.draft ? 'draft' : 'classic');
+/** As cores de cada modo, na escolha de partida e durante o jogo. */
+const tint = (mode) => { for (const m of ['chaos', 'draft']) document.body.classList.toggle(`is-${m}`, m === mode); };
 /** O navegador pode recusar (por exemplo, com o jogo dentro de outra página); aí ele segue sem isso. */
 function setHistory(how, state) {
   try { history[how](state, ''); } catch { /* o botão "voltar" só perde o atalho para o menu */ }
@@ -157,7 +166,7 @@ function renderMenu() {
   const match = savedMatch();
   $('#btn-resume').hidden = !match;
   $('#btn-play').classList.toggle('menu-btn--primary', !match);
-  if (match) $('#resume-hint').textContent = `${botName(getLevel(match.level))}${match.state.chaos ? ' · Chaos' : ''} · lance ${Math.ceil(match.history.length / 2)}${match.clock ? ` · ${clockText(match.clock.left[match.player])}` : ''}`;
+  if (match) $('#resume-hint').textContent = `${botName(getLevel(match.level))}${MODES[modeOf(match.state)].tag} · lance ${Math.ceil(match.history.length / 2)}${match.clock ? ` · ${clockText(match.clock.left[match.player])}` : ''}`;
   const eq = equippedPowers();
   $('#menu-loadout').innerHTML = eq.map((p) => powerIcon(p)).join('');
   $('#menu-loadout-hint').textContent = eq.length ? plural(eq.length, 'poder equipado', 'poderes equipados') : 'Equipe seus poderes';
@@ -190,13 +199,14 @@ $('#time-picker').innerHTML = TIMES.map((n) => `
     <span>${n ? (n === 1 ? 'minuto' : 'minutos') : 'Sem tempo'}</span>
   </button>`).join('');
 function renderMatchSetup() {
-  const pick = (box, isOn) => $$(`${box} button`).forEach((b) => { b.classList.toggle('is-selected', isOn(b.dataset)); b.setAttribute('aria-checked', isOn(b.dataset)); });
-  tintChaos(save.chaos);
+  const mark = (box, isOn) => $$(`${box} button`).forEach((b) => { b.classList.toggle('is-selected', isOn(b.dataset)); b.setAttribute('aria-checked', isOn(b.dataset)); });
+  tint(save.mode);
   $('#match-rival').textContent = `Contra o ${botName(getLevel(save.level))}`;
-  pick('#mode-picker', (d) => (d.mode === 'chaos') === save.chaos);
-  pick('#time-picker', (d) => +d.minutes === save.minutes);
-  pick('#color-picker', (d) => d.color === save.color);
-  pick('#bot-powers-picker', (d) => (d.bot === 'on') === save.botPowers);
+  mark('#mode-picker', (d) => d.mode === save.mode);
+  mark('#time-picker', (d) => +d.minutes === save.minutes);
+  mark('#color-picker', (d) => d.color === save.color);
+  mark('#bot-powers-picker', (d) => (d.bot === 'on') === save.botPowers);
+  $('#mode-note').textContent = MODES[save.mode].rule;
   $('#time-note').textContent = save.minutes
     ? `${plural(save.minutes, 'minuto', 'minutos')} para cada lado. Quem ficar sem tempo perde.`
     : 'Sem relógio: pense o quanto quiser.';
@@ -224,8 +234,8 @@ $('#bot-powers-picker').addEventListener('click', (e) => {
 $('#mode-picker').addEventListener('click', (e) => {
   const b = e.target.closest('[data-mode]');
   if (!b) return;
-  save.chaos = b.dataset.mode === 'chaos'; persist(); renderMatchSetup();
-  if (save.chaos) sfx.power(); else sfx.click();
+  save.mode = b.dataset.mode; persist(); renderMatchSetup();
+  if (save.mode === 'classic') sfx.click(); else sfx.power();
 });
 
 // ---------------- Lista de efeitos ----------------
@@ -404,10 +414,15 @@ const game = {
   viewPly: null,       // null = posição atual; número = revendo o tabuleiro depois daquele lance
 };
 const myTurn = () => !game.over && !game.thinking && game.state.turn === game.player;
+/** Modo Draft: você precisa escolher um poder antes de jogar? */
+const choosing = () => myTurn() && !!game.state.offer?.ids.length;
 
 const board = new Board($('#board'), {
-  canInteract: () => myTurn() && game.viewPly === null,
-  onBlocked: () => { if (game.viewPly !== null && !game.over) viewTo(Infinity); }, // clicou revendo: volta ao presente
+  canInteract: () => myTurn() && !choosing() && game.viewPly === null,
+  onBlocked: () => { // clicou revendo: volta ao presente; clicou sem escolher o poder do Draft: chama a atenção para ele
+    if (game.viewPly !== null && !game.over) viewTo(Infinity);
+    else if (choosing()) nudgeDraft();
+  },
   isOwnPiece: (sq) => game.state.board[sqIdx(sq)]?.color === game.player,
   targets: (sq) => legalMoves(game.state, { from: sqIdx(sq) }).map((m) => ({ to: sqName(m.to), capture: m.capSq != null })),
   onMove: (from, to) => playerMove(sqIdx(from), sqIdx(to)),
@@ -428,7 +443,7 @@ const EXPLAIN = {
   guardian: () => 'Este peão é o Guarda-Costas de uma peça encostada nele.',
   vengeance: () => 'Vingança: se o bot capturar esta peça, a dele fica congelada.',
   crown: (mine) => `Coroação: ${mine ? 'neste turno' : 'no próximo turno do bot'}, esta peça também anda como dama, mas sem dar xeque com isso.`,
-  veteran: () => 'Veterano: este peão também captura reto para a frente.',
+  veteran: () => 'Veterano: este peão também captura reto para a frente, e o rei inimigo não pode parar ali.',
   marked: (mine, n) => `Marca do Caçador: esta peça não pode receber Escudo nem Trincheira por ${mine ? plural(n, 'turno seu', 'turnos seus') : plural(n, 'turno do bot', 'turnos do bot')}.`,
 };
 /** Conta que efeitos há na peça clicada, sua ou do bot: por que ela não se move, quando explode... */
@@ -483,6 +498,7 @@ function refresh() {
   renderLuck();
   renderPowerBar();
   renderBotPowers();
+  renderDraft();
 }
 
 // ---------------- Revendo lances passados ----------------
@@ -502,6 +518,7 @@ function viewTo(ply) {
     renderStatus();
     renderLuck();
     renderPowerBar();
+    renderDraft();
   }
   game.history[Math.max(ply, current)].capture ? sfx.capture() : sfx.move();
 }
@@ -555,14 +572,16 @@ function saveClock() {
 function startGame() {
   const level = getLevel(save.level);
   const player = save.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : save.color;
-  const kit = save.chaos ? [] : save.loadout; // no Chaos ninguém leva poderes: só valem os efeitos sorteados
-  const botKit = save.botPowers && !save.chaos ? pickBotKit(kit, level) : [];
-  const state = { ...newGame({ [player]: kit, [other(player)]: botKit }), chaos: save.chaos };
+  const classic = save.mode === 'classic'; // nos outros modos ninguém leva poderes
+  const kit = classic ? save.loadout : [];
+  const botKit = classic && save.botPowers ? pickBotKit(kit, level) : [];
+  const state = { ...newGame({ [player]: kit, [other(player)]: botKit }), chaos: save.mode === 'chaos', draft: save.mode === 'draft' };
   store(MATCH_KEY, null);
   openMatch({
     level, player, state, mark: null, freePower: null, botPower: null, history: [{ state, mark: null }],
     clock: save.minutes ? new Clock(save.minutes) : null,
   });
+  if (state.draft) toast(`A primeira escolha de poder vem depois do seu ${DRAFT_TURNS}º lance.`, 4500);
   if (botKit.length) toast(`O bot trouxe ${botKit.map((id) => getPower(id).name).join(', ').replace(/, ([^,]*)$/, ' e $1')}.`, 4500);
 }
 
@@ -594,6 +613,7 @@ async function openMatch(match) {
   board.setPosition([]); // limpa para as peças "nascerem"
   board.setOrientation(player);
   setDrawing(false);
+  draftFocus = null;
   show('game');
   refresh();
   $$('.clock').forEach((el) => { el.hidden = !game.clock; });
@@ -602,7 +622,7 @@ async function openMatch(match) {
   sfx.start();
 
   try {
-    await bot.prepare(level, state.chaos || state.powers[other(player)].length > 0);
+    await bot.prepare(level, state.chaos || state.draft || state.powers[other(player)].length > 0);
   } catch {
     if (token === game.token) engineFailed();
     return;
@@ -655,7 +675,9 @@ function outOfTime() {
   while (closeTop()); // uma escolha que ficou aberta não vale mais
   if (game.thinking) bot.stop();
   setThinking(false);
-  if (mine) endGame('lose', 'Derrota', 'Seu tempo acabou.');
+  if (!canStillMate(state, other(state.turn))) { // regra da FIDE
+    endGame('draw', 'Empate', `${mine ? 'Seu tempo acabou, mas o bot não tem' : 'O tempo do bot acabou, mas você não tem'} peças para dar xeque-mate. Pela regra oficial, é empate.`);
+  } else if (mine) endGame('lose', 'Derrota', 'Seu tempo acabou.');
   else endGame('win', 'Vitória', `O tempo do bot acabou. Você venceu o nível ${game.level.name}.`);
   refresh();
   saveMatch(); // acabou: não fica nada para continuar
@@ -667,8 +689,8 @@ document.addEventListener('visibilitychange', () => { syncClock(); if (document.
 /** Registra o fim de um turno (lance normal ou poder que gasta turno). */
 function commitTurn(state, { mark, label, power = null, note = '', capture = false }) {
   if (outOfTime()) return;
-  // modo Chaos: a sorte age no fim de cada turno, menos no que termina a partida
-  if (state.chaos && !gameResult(state, [...game.history.map((h) => h.state), state])) state = stir(state);
+  // no fim de cada turno, menos no que termina a partida: a sorte do Chaos, ou a escolha do Draft se chegou a hora
+  if ((state.chaos || state.offer) && !gameResult(state, [...game.history.map((h) => h.state), state])) state = state.chaos ? stir(state) : deal(state);
   const news = happenings(state), boom = news.some((n) => n.boom), luck = news.find((n) => n.effect)?.effect;
   game.state = state;
   game.mark = mark;
@@ -691,6 +713,7 @@ function commitTurn(state, { mark, label, power = null, note = '', capture = fal
   else if (power && !getPower(power).free) sfx.power();
   else sfx.move();
   if (luck) sfx.luck(luck.good);
+  if (state.turn === game.player && state.offer) sfx.draft();
   checkGameOver();
   syncClock();
   saveMatch();
@@ -760,13 +783,25 @@ function setThinking(on) {
 }
 
 async function botTurn() {
-  const { token, state, clock } = game;
+  const { token, clock } = game;
+  let { state } = game;
   const stale = () => token !== game.token || game.over;
   setThinking(true);
   renderStatus();
   renderPowerBar();
 
-  const t0 = performance.now(), left = clock?.read(state.turn), hurry = (ms) => Math.min(ms, turnBudget(left));
+  const timeLeft = () => clock?.read(state.turn), hurry = (ms) => Math.min(ms, turnBudget(timeLeft()));
+  if (state.offer?.ids.length) { // modo Draft: primeiro ele escolhe o poder
+    const id = await bot.draft(state, timeLeft());
+    if (stale()) return;
+    state = game.state = pick(state, id);
+    callOut(getPower(id), 'O bot escolheu');
+    renderBotPowers();
+    saveMatch();
+    await pause(hurry(1300)); // tempo de ver a escolha
+    if (stale()) return;
+  }
+  const t0 = performance.now(), left = timeLeft();
   const plan = await bot.choose(state, game.history.map((h) => h.state), left);
   await pause(hurry(450) - (performance.now() - t0)); // para o lance do bot não parecer instantâneo
   if (stale()) return;
@@ -794,16 +829,52 @@ function benefit({ gain, before, after }) {
   return gain < 10 ? '' : ` · ganho estimado: ${pawns.replace('.', ',')} ${pawns >= 2 ? 'peões' : 'peão'}`;
 }
 
-/** Faixa sobre o tabuleiro: "O bot usou ...". */
+/** Faixa sobre o tabuleiro: "O bot usou ...", "O bot escolheu ...". */
 let callTimer;
-function announcePower(id, path) {
-  const p = getPower(id), el = $('#power-call');
+function callOut(p, text) {
+  const el = $('#power-call');
   el.className = `power-call tier-${p.cost} on`;
-  el.innerHTML = `<div class="p-icon">${p.icon}</div><span>O bot usou<strong>${p.name}</strong></span>`;
+  el.innerHTML = `<div class="p-icon">${p.icon}</div><span>${text}<strong>${p.name}</strong></span>`;
   clearTimeout(callTimer);
   callTimer = setTimeout(() => el.classList.remove('on'), 2200);
+}
+function announcePower(id, path) {
+  const p = getPower(id);
+  callOut(p, 'O bot usou');
   if (!p.secret) board.pulse(path.filter((x) => typeof x === 'number').map(sqName));
 }
+
+// ---------------- Modo Draft: escolher um poder ----------------
+let draftFocus = null; // telas pequenas: o primeiro toque explica o poder, o segundo escolhe
+function renderDraft() {
+  const box = $('#draft'), { offer } = game.state;
+  box.hidden = !choosing() || game.viewPly !== null; // revendo lances, os painéis voltam a aparecer
+  if (box.hidden) return;
+  const lost = offer.lost ? `Você não usou ${getPower(offer.lost).name} e perdeu esse poder.` : '';
+  $('#draft-note').textContent = lost || `Vale pelos seus próximos ${DRAFT_TURNS} lances, contando este.`;
+  $('#draft-options').innerHTML = offer.ids.map(getPower).map((p) => `
+    <button class="draft-card tier-${p.cost} ${p.id === draftFocus ? 'is-focused' : ''}" data-draft="${p.id}">
+      <span class="p-icon">${p.icon}</span>
+      <span class="draft-card__name">${p.name}</span>
+      ${turnTag(p)}
+      <small>${p.desc}</small>
+    </button>`).join('');
+  $('#draft-desc').textContent = draftFocus ? getPower(draftFocus).desc : `${lost} Toque num poder para ver o que ele faz.`.trim();
+}
+/** Chama a atenção para a escolha: sem ela, não dá para jogar. */
+function nudgeDraft() {
+  $('#draft').animate([0, -6, 6, -3, 0].map((x) => ({ transform: `translateX(${x}px)` })), 260);
+}
+$('#draft-options').addEventListener('click', (e) => {
+  const id = e.target.closest('[data-draft]')?.dataset.draft;
+  if (!id || !choosing()) return;
+  if (smallScreen.matches && draftFocus !== id) { draftFocus = id; sfx.click(); renderDraft(); return; }
+  draftFocus = null;
+  game.state = pick(game.state, id);
+  refresh();
+  sfx.power();
+  saveMatch(); // sair e voltar não sorteia de novo
+});
 
 // ---------------- Usar poderes ----------------
 async function activatePower(id) {
@@ -914,6 +985,7 @@ function endGame(...args) {
   syncClock();
   renderStatus();
   renderPowerBar();
+  renderDraft();
   const token = game.token;
   setTimeout(() => { if (token === game.token) showResult(...args); }, 700);
 }
@@ -921,7 +993,7 @@ function endGame(...args) {
 function showResult(kind, title, text) {
   const crestPiece = kind === 'win' ? pieceUrl(game.player, 'k') : kind === 'lose' ? pieceUrl(other(game.player), 'k') : pieceUrl('w', 'p');
   $('#result-crest').innerHTML = `<img src="${crestPiece}" alt="">`;
-  $('#result-eyebrow').textContent = `${game.level.name}${game.state.chaos ? ' · Chaos' : ''}${game.clock ? ` · ${game.clock.minutes} min` : ''} · ${plural(Math.ceil((game.history.length - 1) / 2), 'lance', 'lances')}`;
+  $('#result-eyebrow').textContent = `${game.level.name}${MODES[modeOf(game.state)].tag}${game.clock ? ` · ${game.clock.minutes} min` : ''} · ${plural(Math.ceil((game.history.length - 1) / 2), 'lance', 'lances')}`;
   const t = $('#result-title');
   t.textContent = title;
   t.className = 'result-title ' + (kind === 'win' ? 'win' : '');
@@ -936,6 +1008,7 @@ function renderStatus() {
   setStatus(game.over ? 'Partida encerrada'
     : game.thinking ? 'O bot está pensando…'
       : !myTurn() ? 'Vez do bot'
+        : choosing() ? 'Escolha um poder'
         : check ? 'Você está em xeque!'
           : game.freePower ? 'Agora faça seu lance' : 'Sua vez', check);
 }
@@ -1011,7 +1084,8 @@ function renderCaptured(st) {
 function renderPowerBar() {
   const mine = game.state.powers[game.player];
   const t = game.targeting;
-  $('#power-bar').innerHTML = mine.map(({ id, used }) => {
+  if (game.state.draft && !mine.length) $('#power-bar').innerHTML = '<p class="power-slot">Nenhum poder agora</p>';
+  else $('#power-bar').innerHTML = mine.map(({ id, used }) => {
     const p = getPower(id);
     const usable = myTurn() && powerStatus(game.state, game.player, id).ok;
     const cls = [used && 'is-used', t?.id === id && 'is-active', p.free && 'is-free'].filter(Boolean).join(' ');
@@ -1025,15 +1099,16 @@ function renderPowerBar() {
 
 /** Poderes do bot, sempre à vista na barra dele. */
 function renderBotPowers() {
-  const st = game.state, foe = other(game.player), locked = LOCKED_TURNS - st.turnsDone[foe];
+  const st = game.state, foe = other(game.player), locked = lockedTurns(st, foe);
   const banned = st.bans.some((b) => b.color === foe);
   // Vingança ativa: o segredo é a peça, não o prazo. A do modo Chaos aparece mesmo que ele não tenha esse poder
   const secret = Math.max(0, ...st.vengeances.filter((v) => v.color === foe).map((v) => lasting(v.until, st).left));
   const kit = st.powers[foe].map(({ id, used }) => ({ ...getPower(id), used, left: used && getPower(id).secret ? secret : 0 }));
-  if (secret && !kit.some((p) => p.left)) kit.push({ ...getPower('vinganca'), left: secret, foe: 'A sorte marcou em segredo uma peça dele. Se você a capturar, a sua peça fica congelada no seu turno seguinte.' });
+  if (secret && !kit.some((p) => p.left)) kit.push({ ...getPower('vinganca'), left: secret, foe: 'Ele tem uma peça marcada em segredo. Se você a capturar, a sua peça fica congelada no seu turno seguinte.' });
   $('#bot-powers').innerHTML = kit.map((p) => {
     const when = p.left ? `Em ação por mais ${plural(p.left, 'turno seu', 'turnos seus')}` : p.used ? 'Já usado'
-      : locked > 0 ? `Liberado no ${LOCKED_TURNS + 1}º turno dele` : banned ? 'Proibido até o fim do turno dele' : 'Pode ser usado a qualquer momento';
+      : locked > 0 ? `Liberado no ${LOCKED_TURNS + 1}º turno dele` : banned ? 'Proibido até o fim do turno dele'
+        : picksNext(st, foe) ? 'Será trocado no próximo turno dele' : st.draft ? `Vale por mais ${plural(turnsLeft(st, foe), 'turno dele', 'turnos dele')}` : 'Pode ser usado a qualquer momento';
     return `<button class="foe-power ${p.left ? '' : p.used ? 'is-used' : locked > 0 || banned ? 'is-locked' : ''}" aria-label="${p.name}: ${p.foe} ${when}.">
       <span class="p-icon tier-${p.cost}">${p.icon}</span>${p.left ? `<b class="fx-badge fx-badge--vengeance">${p.left}</b>` : ''}
       <span class="foe-power__tip tier-${p.cost}"><strong>${p.name}</strong><em>${when}</em>${p.foe}</span>
@@ -1047,10 +1122,18 @@ function latestNews() {
   return [p && `O bot usou ${p.name}${botPower.where && ` (${botPower.where})`}. ${p.foe}`, ...acted.map((n) => n.text)].filter(Boolean).join(' ');
 }
 
+/** Modo Draft: até quando vale o poder que você tem e quando vem a próxima escolha. */
+function draftHint(st) {
+  const left = turnsLeft(st, game.player), [slot] = st.powers[game.player];
+  if (picksNext(st, game.player)) return 'No seu próximo lance, você escolhe um poder novo.';
+  if (slot && !slot.used) return left === 1 ? 'Último lance para usar este poder.' : `Você tem ${left} lances para usar este poder, contando ${st.turn === game.player ? 'este' : 'o próximo'}.`;
+  return `${st.turnsDone[game.player] < DRAFT_TURNS ? 'Primeira' : 'Próxima'} escolha de poder ${left === 1 ? 'depois de mais 1 lance seu' : `depois de mais ${left} lances seus`}.`;
+}
+
 /** Linha de ajuda embaixo dos poderes; hoverId = poder com o mouse em cima. */
 function renderPowerHint(hoverId = null) {
   const box = $('#power-hint'), t = game.targeting, seen = game.history[game.viewPly], news = game.over ? '' : latestNews();
-  const locked = LOCKED_TURNS - game.state.turnsDone[game.player];
+  const locked = lockedTurns(game.state, game.player);
   let quiet = false; // nada importante a dizer
   $('#power-cancel').hidden = !t;
   box.classList.toggle('is-active', !!t);
@@ -1065,6 +1148,7 @@ function renderPowerHint(hoverId = null) {
   else {
     quiet = true;
     box.textContent = seen && !game.over ? `Você está revendo a partida. ${TOUCH ? 'Toque' : 'Clique'} no tabuleiro para voltar à posição atual.`
+      : game.state.draft ? draftHint(game.state)
       : !game.state.powers[game.player].length ? 'Nenhum poder equipado nesta partida.'
         : locked > 0 ? `Liberados no seu ${LOCKED_TURNS + 1}º turno (${locked === 1 ? 'falta' : 'faltam'} ${locked}).`
           : 'Um poder por turno, cada um uma vez por partida.';

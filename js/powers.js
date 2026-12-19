@@ -166,8 +166,8 @@ export const POWERS = [
   },
   {
     id: 'veterano', name: 'Veterano', cost: 3, free: false,
-    desc: 'Pelo resto da partida, um peão seu também pode capturar a peça que estiver 1 casa reto à frente dele (menos o rei). Acaba se ele for promovido.',
-    foe: 'Pelo resto da partida, um peão dele também pode capturar 1 casa reto para a frente.',
+    desc: 'Pelo resto da partida, um peão seu também pode capturar a peça que estiver 1 casa reto à frente dele, e o rei inimigo não pode parar ali. Acaba se ele for promovido.',
+    foe: 'Pelo resto da partida, um peão dele também pode capturar 1 casa reto para a frente. Seu rei não pode parar ali.',
     steps: ['Escolha um peão'],
     icon: svg('<path d="M7.5 2.5L12 10l4.5-7.5"/><circle cx="12" cy="15.5" r="6"/><path d="M12 12.6l.9 1.8 2 .3-1.5 1.4.4 2-1.8-1-1.8 1 .4-2-1.5-1.4 2-.3z"/>'),
   },

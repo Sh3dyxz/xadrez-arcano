@@ -58,12 +58,54 @@ export const soft = (cp) => Math.sign(cp) * 600 * Math.log1p(Math.abs(cp) / 600)
  *   cp:    nota da posição. Com a partida quase decidida, para qualquer lado, sobram menos
  *          turnos e guardar vale menos (perdendo feio, o bot arrisca logo).
  */
-export function holdValue(id, turns, cp = 0) {
-  const p = PRICE[id], k = TURNS.findIndex((t) => t > turns);
-  let price = k === 0 ? p[0] : p[p.length - 1];
-  if (k > 0) price = p[k - 1] + (p[k] - p[k - 1]) * (turns - TURNS[k - 1]) / (TURNS[k] - TURNS[k - 1]);
-  return price * Math.max(0.35, 1 - Math.abs(soft(cp)) / 1000);
+export const holdValue = (id, turns, cp = 0) => read(TURNS, PRICE[id], turns) * calm(cp);
+const calm = (cp) => Math.max(0.35, 1 - Math.abs(soft(cp)) / 1000);
+/** Valor da tabela neste turno; entre dois turnos dela, fica no meio do caminho. */
+function read(turns, list, turn) {
+  const k = turns.findIndex((t) => t > turn);
+  if (k <= 0) return list[k === 0 ? 0 : list.length - 1];
+  return list[k - 1] + (list[k] - list[k - 1]) * (turn - turns[k - 1]) / (turns[k] - turns[k - 1]);
 }
+
+// Modo Draft: o poder se perde em até 3 turnos, então guardar rende bem menos. Preço com 1 e com 2 turnos
+// ainda pela frente, perto dos turnos 10, 22 e 35. Veio de outras 60 partidas de treino.
+const DRAFT_TIMES = [10, 22, 35];
+const DRAFT_PRICE = {
+  congelar: [[88, 79, 69], [117, 110, 90]],
+  lanca: [[99, 53, 16], [122, 67, 22]],
+  escudo: [[77, 65, 34], [100, 87, 49]],
+  bomba: [[79, 38, 16], [93, 49, 21]],
+  divisao: [[31, 45, 48], [41, 58, 61]],
+  coroacao: [[19, 44, 38], [33, 62, 54]],
+  cerco: [[29, 28, 14], [44, 43, 19]],
+  camelo: [[33, 30, 7], [45, 41, 10]],
+  trocainimiga: [[31, 18, 7], [41, 25, 10]],
+  bateevolta: [[33, 14, 1], [45, 21, 2]],
+  renascimento: [[12, 22, 41], [17, 31, 51]],
+  guardacostas: [[14, 18, 6], [20, 27, 10]],
+  vinganca: [[11, 16, 17], [21, 25, 28]],
+  metamorfose: [[24, 9, 4], [32, 13, 7]],
+  marcha: [[13, 11, 7], [21, 16, 11]],
+  trocareal: [[16, 8, 2], [22, 14, 4]],
+  salto: [[10, 10, 5], [17, 15, 8]],
+  passo: [[6, 14, 9], [10, 21, 14]],
+  troca: [[6, 12, 6], [11, 20, 9]],
+  trincheira: [[4, 8, 8], [6, 14, 12]],
+  rastro: [[2, 5, 4], [5, 9, 6]],
+  trote: [[3, 4, 2], [5, 6, 4]],
+  kamikaze: [[1, 5, 5], [2, 9, 7]],
+  muralha: [[1, 3, 5], [2, 5, 8]],
+  empurrao: [[1, 2, 3], [2, 4, 4]],
+  veterano: [[1, 2, 2], [2, 4, 3]],
+  promocao: [[0, 3, 6], [1, 5, 9]],
+  recuo: [[1, 3, 3], [1, 4, 5]],
+  roque: [[0, 1, 0], [0, 2, 0]],
+  proibicao: [[8, 8, 5], [14, 14, 8]], // estes três o treino não mede
+  marca: [[8, 8, 5], [14, 14, 8]],
+  portal: [[0, 0, 0], [0, 0, 0]],
+};
+/** Preço de gastar agora um poder do Draft que ainda poderia ser usado em mais `left` turnos (0, 1 ou 2). */
+export const draftValue = (id, turns, left, cp = 0) => (left > 0 ? read(DRAFT_TIMES, DRAFT_PRICE[id][left - 1], turns) * calm(cp) : 0);
 
 /** Este poder serve para alguma coisa contra os que você levou? Os que só calam poderes dependem deles. */
 const useful = (id, taken, level) => {

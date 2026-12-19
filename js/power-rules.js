@@ -13,8 +13,11 @@ import {
   castle, inCheck, kingSq, hasMoves, legalMoves, endTurn, explode, SLIDES, ORTHO,
 } from './rules.js';
 import { getPower } from './powers.js';
+import { picksNext } from './draft.js';
 
 export const LOCKED_TURNS = 5; // poderes só a partir do 6º turno do jogador
+/** Quantos turnos faltam para esta cor poder usar poderes. No Draft não há espera: cada poder só vale por 3 turnos. */
+export const lockedTurns = (st, color) => (st.draft ? 0 : Math.max(0, LOCKED_TURNS - st.turnsDone[color]));
 
 const put = (st, changes) => {
   const board = st.board.slice();
@@ -199,7 +202,8 @@ const GENERATORS = {
   },
 
   veterano(st) {
-    return own(st, 'p', (p) => !p.veteran).map((i) => tag(st, i, { veteran: true }));
+    // nem o poder nem a sorte do Chaos dão xeque: o rei inimigo não pode estar na frente
+    return own(st, 'p', (p) => !p.veteran).filter((i) => st.board[step(i, 0, forward(st.turn))]?.type !== 'k').map((i) => tag(st, i, { veteran: true }));
   },
 
   trocainimiga(st) {
@@ -240,7 +244,7 @@ const GENERATORS = {
 
 /** Poderes que só atrapalham outros poderes: sem o que impedir, não fariam nada. */
 const POINTLESS = {
-  proibicao: (st) => !stillHas(st, other(st.turn)),
+  proibicao: (st) => !stillHas(st, other(st.turn)) && !picksNext(st, other(st.turn)),
   marca: (st) => !stillHas(st, other(st.turn), ['escudo', 'trincheira']),
 };
 
@@ -289,9 +293,8 @@ export function powerActions(st, id) {
 /** Diz se o poder pode ser usado agora e, se não, por quê. */
 export function powerStatus(st, color, id) {
   const slot = st.powers[color].find((p) => p.id === id);
-  if (slot.used) return { ok: false, reason: 'Já usado nesta partida.' };
-  const left = LOCKED_TURNS - st.turnsDone[color];
-  if (left > 0) return { ok: false, reason: `Os poderes são liberados no seu ${LOCKED_TURNS + 1}º turno.` };
+  if (slot.used) return { ok: false, reason: st.draft ? 'Já usado. Espere a próxima escolha.' : 'Já usado nesta partida.' };
+  if (lockedTurns(st, color)) return { ok: false, reason: `Os poderes são liberados no seu ${LOCKED_TURNS + 1}º turno.` };
   if (st.turn !== color) return { ok: false, reason: 'Espere a sua vez.' };
   if (isBanned(st)) return { ok: false, reason: 'O bot usou Proibição: nenhum poder neste turno.' };
   if (st.powerThisTurn) return { ok: false, reason: 'Só um poder por turno. Agora faça seu lance.' };

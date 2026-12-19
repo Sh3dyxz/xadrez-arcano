@@ -9,6 +9,7 @@ onmessage = async ({ data }) => {
   if (data.type === 'wake') brain ??= new Brain(new EnginePool(data.helpers));
   else if (data.type === 'base') { if (base?.id === data.id) base.resolve(data.uci); }
   else if (data.type === 'cancel') brain?.cancel();
+  else if (data.type === 'draft') postMessage({ id: data.id, plan: await brain.draft(data.state, { mind: data.mind }).catch(() => null) });
   else if (data.type === 'think') {
     const normal = new Promise((resolve) => { base = { id: data.id, resolve }; });
     const plan = await brain.think(data.state, { mind: data.mind, past: data.past, base: normal });

@@ -13,14 +13,21 @@ import {
   legalMoves, play, endTurn, inCheck, gameResult, positionKey, toUci, toFen, sqIdx, step, forward, other,
   engineView, isPlain, lurks,
 } from './rules.js';
-import { powerActions, isBanned, LOCKED_TURNS } from './power-rules.js';
+import { powerActions, isBanned, lockedTurns } from './power-rules.js';
 import { getPower } from './powers.js';
-import { holdValue, soft } from './power-values.js';
+import { holdValue, soft, draftValue } from './power-values.js';
+import { turnsLeft, botOptions } from './draft.js';
 import { MATE } from './engine.js';
 
 /** Poderes que a cor da vez pode usar agora (sem olhar se há alvo). */
-export const readyPowers = (st) => (st.powerThisTurn || isBanned(st) || st.turnsDone[st.turn] < LOCKED_TURNS ? []
+export const readyPowers = (st) => (st.powerThisTurn || isBanned(st) || lockedTurns(st, st.turn) ? []
   : st.powers[st.turn].filter((p) => !p.used).map((p) => p.id));
+
+/** Quanto vale, para quem está na vez, guardar este poder para depois. cp: nota da posição. */
+export function priceOf(st, id, cp) {
+  const turns = st.turnsDone[st.turn];
+  return st.draft ? draftValue(id, turns, turnsLeft(st, st.turn) - 1, cp) : holdValue(id, turns, cp);
+}
 
 /** Algum efeito ainda vai valer depois do lance atual? */
 const lasts = (st) => st.walls.some((w) => w.until > st.turnNo) || st.board.some((p) => p?.trench > st.turnNo) || lurks(st);
@@ -173,7 +180,7 @@ export class Brain {
     if (!ids.length) return none;
     const normal = await this.rank(st, depth);
     if (!normal.length) return none;
-    const net = (o) => soft(o.value) - holdValue(o.id, st.turnsDone[st.turn], normal[0].value);
+    const net = (o) => soft(o.value) - priceOf(st, o.id, normal[0].value);
     const scary = (await this.survey(st, depth, normal, ids)).sort((a, b) => net(b) - net(a)).slice(0, 3);
     if (!scary.length || net(scary[0]) <= soft(normal[0].value)) return none;
     const sure = async (list) => (await Promise.all(list.map((o) => this.verify(o, depth + 3)))).filter(Boolean);
@@ -230,6 +237,28 @@ export class Brain {
     return plan ?? { power: null, uci: await base, gain: 0 };
   }
 
+  /**
+   * Modo Draft: com qual dos poderes oferecidos ficar? Cada um vale o que renderia usado agora ou o que se
+   * espera ganhar com ele nos 2 turnos seguintes, o que for maior. Um bot distraído escolhe sem olhar.
+   */
+  async draft(st, { mind }) {
+    const ids = botOptions(st.offer.ids), us = st.turn;
+    if (Math.random() >= mind.notice) return ids[Math.floor(Math.random() * ids.length)];
+    this.begin(mind.time);
+    const shallow = Math.max(2, mind.shallow - this.trim), deep = Math.max(3, mind.deep - this.trim);
+    const top = (list) => best(list.filter(Boolean).map((o) => soft(o.value)));
+    const look = (list) => Promise.all(list.map((o) => this.verify(o, deep)));
+    const normal = await this.rank(st, shallow), plain = top(await look(normal.slice(0, 2)));
+    const worth = await Promise.all(ids.map(async (id) => {
+      if (COUNTERS.includes(id) && !mind.guard) return 0; // ele nem pensa nos seus poderes
+      const hold = priceOf(st, id, normal[0]?.value);
+      const uses = this.late ? [] : await this.survey({ ...st, powers: { ...st.powers, [us]: [{ id, used: false }] } }, shallow, normal, [id]);
+      const now = top(await look(uses.slice(0, 2))) - plain;
+      return Math.max(hold, Number.isFinite(now) ? now : 0);
+    }));
+    return ids[worth.indexOf(Math.max(...worth))];
+  }
+
   async #choose(st, mind, past, base) {
     const shallow = Math.max(2, mind.shallow - this.trim), deep = Math.max(3, mind.deep - this.trim);
     const alert = Math.random() < mind.notice, ids = alert ? readyPowers(st) : [];
@@ -238,7 +267,10 @@ export class Brain {
     const normal = await this.rank(st, shallow);
     if (this.late || !normal.length) return null;
     let lost = hopeless(normal); // se todo lance normal leva mate, não há por que guardar poder nenhum
-    const price = (o) => (o.id && !lost ? holdValue(o.id, st.turnsDone[st.turn], normal[0].value) * (mind.price ?? 1) : 0);
+    // no Draft, o último turno do poder pede menos folga: guardar já não serve para nada. Contra uma folga
+    // de 50, a de 20 fez 56% dos pontos em 150 partidas (±8); zero faria o bot usar poderes só por usar
+    const margin = st.draft && turnsLeft(st, st.turn) === 1 ? Math.min(20, mind.margin) : mind.margin;
+    const price = (o) => (o.id && !lost ? priceOf(st, o.id, normal[0].value) * (mind.price ?? 1) : 0);
     const worth = (o) => soft(o.value) - (o.risk ?? 0), score = (o) => worth(o) - price(o);
     const byScore = (a, b) => score(b) - score(a);
     const quick = (await this.survey(st, shallow, normal, ids)).sort(byScore);
@@ -277,7 +309,7 @@ export class Brain {
     let rivals = moves.sort(byScore), shots = uses.sort(byScore);
     const worthIt = () => shots.length > 0 && (hopeless(rivals)
       ? shots[0].value > rivals[0].value // perdido: vale qualquer coisa que adie o mate
-      : score(shots[0]) > score(rivals[0]) + mind.margin);
+      : score(shots[0]) > score(rivals[0]) + margin);
     if (mind.recheck && worthIt()) {
       const again = async (list) => (await Promise.all(list.map((o) => (o.draw ? o : this.verify(o, deep + mind.recheck)))))
         .filter(Boolean).sort(byScore);

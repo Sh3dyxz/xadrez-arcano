@@ -32,7 +32,7 @@ export const EFFECTS = [
   },
   {
     id: 'veteran', good: true, drawn: true, rare: true, powers: ['veterano'], name: 'Veterano', got: 'virou Veterano',
-    text: 'Até o fim da partida, o peão também captura reto para a frente.',
+    text: 'Até o fim da partida, o peão também captura reto para a frente, e o rei inimigo não pode parar ali.',
   },
   {
     id: 'portal', good: true, drawn: false, powers: ['portal'], name: 'Portal',

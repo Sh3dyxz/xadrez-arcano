@@ -4,6 +4,7 @@
 
 import { Engine } from './engine.js';
 import { legalMoves, toUci, engineView, hideSecrets, lurks, other } from './rules.js';
+import { botOptions } from './draft.js';
 import { turnBudget } from './clock.js';
 
 const BRAIN_URL = new URL('./brain-worker.js', import.meta.url);
@@ -28,7 +29,7 @@ export class Bot {
     return this.#engine;
   }
 
-  /** special: o bot tem poderes ou o modo é o Chaos. Numa partida comum, o cérebro só acorda se for preciso. */
+  /** special: o bot tem poderes ou o modo é o Chaos ou o Draft. Numa partida comum, o cérebro só acorda se for preciso. */
   async prepare(level, special) {
     this.level = level;
     this.special = special;
@@ -46,8 +47,17 @@ export class Bot {
     const budget = turnBudget(left);
     const go = this.level.engine.go.replace(/movetime (\d+)/, (_, ms) => `movetime ${Math.round(Math.min(ms, budget * 0.7))}`);
     const base = this.#normalMove(view, go);
-    const plan = this.#needsBrain(st, view) && await this.#askBrain(st, past.map((h) => hideSecrets(h, st.turn)), base, budget);
+    // a repetição só olha para trás até a última captura ou lance de peão
+    const seen = () => past.slice(-st.half - 1).map((h) => hideSecrets(h, st.turn));
+    const plan = this.#needsBrain(st, view) && await this.#askBrain({ type: 'think', state: st, past: seen() }, budget, base);
     return plan?.power || plan?.uci ? plan : { power: null, uci: (await base) ?? anyMove(), gain: 0 };
+  }
+
+  /** Modo Draft: com qual dos poderes sorteados ele fica. Gasta no máximo um terço do tempo do turno. */
+  async draft(state, left = Infinity) {
+    const ids = botOptions(state.offer.ids);
+    const id = await this.#askBrain({ type: 'draft', state: hideSecrets(state, state.turn) }, Math.min(turnBudget(left), this.level.mind.time) / 3);
+    return ids.includes(id) ? id : ids[Math.floor(Math.random() * ids.length)];
   }
 
   /** Para de pensar (o jogador desistiu ou saiu). */
@@ -90,14 +100,14 @@ export class Bot {
   #sleepBrain() { this.#brain?.terminate(); this.#brain = null; this.#answer(null); }
   #answer(plan) { this.#waiting?.resolve(plan); this.#waiting = null; }
 
-  #askBrain(state, past, base, budget) {
+  /** Faz um pedido ao cérebro: { type, state, ... }. budget: prazo em ms; base: promessa do lance normal. */
+  #askBrain(message, budget, base = Promise.resolve(null)) {
     this.#wakeBrain();
     const id = ++this.#request, mind = { ...this.level.mind, time: Math.min(this.level.mind.time, budget) };
     return new Promise((resolve) => {
       this.#answer(null);
       this.#waiting = { id, resolve };
-      // a repetição só olha para trás até a última captura ou lance de peão
-      this.#brain.postMessage({ type: 'think', id, state, past: past.slice(-state.half - 1), mind });
+      this.#brain.postMessage({ ...message, id, mind });
       base.then((uci) => {
         this.#brain?.postMessage({ type: 'base', id, uci });
         // se o cérebro travar, o bot joga o lance normal em vez de deixar você esperando
