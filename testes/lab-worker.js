@@ -2,11 +2,11 @@
 import { Brain } from '../js/brain.js';
 import { soft } from '../js/power-values.js';
 import { Engine, EnginePool } from '../js/engine.js';
-import { newGame, play, gameResult, sqName, other, legalMoves, engineView, toUci } from '../js/rules.js';
+import { newGame, play, gameResult, sqName, other, legalMoves, engineView, hideSecrets, toUci, toFen } from '../js/rules.js';
 import { powerActions, LOCKED_TURNS } from '../js/power-rules.js';
 import { POWERS, MAX_POINTS, totalCost } from '../js/powers.js';
 
-const ALL = POWERS.map((p) => p.id);
+const ALL = POWERS.map((p) => p.id).filter((id) => id !== 'portal'); // o bot não usa o Portal
 let brain;
 
 /** Sorteio repetível: a mesma semente dá sempre a mesma partida. */
@@ -22,9 +22,9 @@ const humanMove = (normal, noise, d) => normal
 
 /**
  * Partida de treino, sem usar poderes de verdade. A cada turno de um dos lados, anota
- * quanto ele ganharia com o melhor uso de cada poder, comparado ao melhor lance normal.
+ * quanto ele ganharia com o melhor uso de cada poder (ids), comparado ao melhor lance normal.
  */
-async function train({ seed, shallow = 5, deep = 9 }) {
+async function train({ seed, ids = ALL, shallow = 5, deep = 9 }) {
   const d = dice(seed), me = d.pick(['w', 'b']);
   const noise = { [me]: d.pick([5, 20, 50]), [other(me)]: d.pick([20, 50, 90, 140]) };
   let st = newGame();
@@ -36,18 +36,18 @@ async function train({ seed, shallow = 5, deep = 9 }) {
     const normal = await brain.rank(st, shallow);
     decided = Math.abs(soft(normal[0].value)) > 800 ? decided + 1 : 0;
     if (us === me && st.turnsDone[us] >= LOCKED_TURNS) {
-      const armed = { ...st, powers: { ...st.powers, [us]: ALL.map((id) => ({ id, used: false })) } };
+      const armed = { ...st, powers: { ...st.powers, [us]: ids.map((id) => ({ id, used: false })) } };
       const uses = await brain.survey(armed, shallow, normal);
       const top = async (list, n) => (await Promise.all(list.slice(0, n).map((o) => brain.verify(o, deep))))
         .filter(Boolean).reduce((a, b) => (!a || b.value > a.value ? b : a), null);
       const [plain, ...byPower] = await Promise.all([top(normal, 3),
-        ...ALL.map((id) => top(uses.filter((o) => o.id === id), id === 'muralha' || id === 'trincheira' ? 1 : 2))]);
+        ...ids.map((id) => top(uses.filter((o) => o.id === id), id === 'muralha' || id === 'trincheira' ? 1 : 2))]);
       const gain = {};
-      ALL.forEach((id, i) => {
+      ids.forEach((id, i) => {
         const o = byPower[i];
         if (o) gain[id] = [Math.round(soft(o.value) - soft(plain.value)), o.path.map((x) => (typeof x === 'number' ? sqName(x) : x)).join('>') + (o.uci ? '+' + o.uci : '')];
       });
-      rows.push({ t: st.turnsDone[us] + 1, v: plain.value, gain });
+      rows.push({ t: st.turnsDone[us] + 1, v: plain.value, fen: toFen(st), gain });
     }
     st = play(st, humanMove(normal, past.length < 9 ? 45 : noise[us], d));
     past.push(st);
@@ -57,14 +57,15 @@ async function train({ seed, shallow = 5, deep = 9 }) {
 
 /**
  * Arena: dois bots se enfrentam com configurações diferentes, para medir qual joga melhor.
- * Cada lado: { engine: {skill|elo}, go, kit: [ids], mind }  (sem mind = não usa poderes)
+ * Cada lado: { engine: {skill|elo}, go, kit: [ids], pool: [ids], mind }  (sem mind = não usa poderes;
+ * sem kit = sorteia kits[lado] poderes entre os de pool, ou entre todos)
  * Sementes 2k e 2k+1 repetem a mesma abertura e os mesmos poderes com as cores trocadas.
  */
 async function match({ seed, a, b, kits = {}, sameKit = false }) {
   const d = dice(seed >> 1), aWhite = seed % 2 === 0;
   const side = { w: aWhite ? 'a' : 'b', b: aWhite ? 'b' : 'a' };
   const cfg = { a, b }, kit = {};
-  for (const k of ['a', 'b']) kit[k] = cfg[k].kit ?? (cfg[k].mind ? pickKit(d, kits[k] ?? 3) : []);
+  for (const k of ['a', 'b']) kit[k] = cfg[k].kit ?? (cfg[k].mind ? pickKit(d, kits[k] ?? 3, cfg[k].pool) : []);
   if (sameKit) kit.b = kit.a;
   for (const k of ['a', 'b']) {
     players[k] ??= new Engine({ hash: 16 });
@@ -79,14 +80,14 @@ async function match({ seed, a, b, kits = {}, sameKit = false }) {
     past.push(st);
   }
   while (past.length < 300 && Math.abs(winning) < 8 && !gameResult(st, past)) {
-    const us = st.turn, me = cfg[side[us]], legal = legalMoves(st), view = engineView(st, { legal });
+    const us = st.turn, me = cfg[side[us]], legal = legalMoves(st), view = engineView(st, { legal }), seen = hideSecrets(st, us);
     const r = view.fen ? await players[side[us]].analyse(view.fen, me.go, view.moves) : { move: toUci(legal[0]), cp: 0 };
     const good = r.cp > 1500 ? side[us] : r.cp < -1500 ? side[other(us)] : null; // partida decidida?
     winning = good === 'a' ? Math.max(1, winning + 1) : good === 'b' ? Math.min(-1, winning - 1) : 0;
     let plan = { power: null, uci: r.move };
     if (me.mind) {
       const t0 = performance.now();
-      plan = await brain.think(st, { mind: me.mind, past, base: Promise.resolve(r.move) });
+      plan = await brain.think(seen, { mind: me.mind, past: past.map((h) => hideSecrets(h, us)), base: Promise.resolve(view.fen && r.move) });
       ms += performance.now() - t0; turns++;
     }
     if (plan.power) {
@@ -102,9 +103,9 @@ async function match({ seed, a, b, kits = {}, sameKit = false }) {
   return { seed, kit, score: loser === 'b' ? 1 : loser === 'a' ? 0 : 0.5, end: end ?? (loser ? 'decidida' : 'longa'), plies: past.length - 1, log, ms: Math.round(ms / Math.max(1, turns)) };
 }
 const players = {};
-function pickKit(d, n) {
+function pickKit(d, n, pool = ALL) {
   for (;;) {
-    const ids = [...ALL].sort(() => d.next() - 0.5).slice(0, n);
+    const ids = [...pool].sort(() => d.next() - 0.5).slice(0, n);
     if (totalCost(ids) <= MAX_POINTS) return ids;
   }
 }

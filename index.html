@@ -2,8 +2,10 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0b0f">
   <title>Xadrez Arcano</title>
+  <meta name="claude:search" content="Jogo de xadrez para um jogador contra o Stockfish, em português. Você equipa poderes, como congelar uma peça ou erguer uma muralha, escolhe o nível do bot e joga no celular ou no computador. Visual escuro com detalhes dourados. Também conhecido como xadrez com poderes, chess game with powers.">
   <link rel="icon" href="assets/pieces/wN.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -21,6 +23,7 @@
 
   <!-- ===================== MENU PRINCIPAL ===================== -->
   <section class="screen is-active" id="screen-menu" data-screen="menu">
+    <claude-share class="share"></claude-share> <!-- botão "compartilhar": só aparece no link do Claude -->
     <div class="menu">
       <div class="crest" aria-hidden="true">
         <div class="crest__ring"></div>
@@ -34,7 +37,11 @@
       <p class="tagline">O jogo clássico, com segredos guardados na manga.</p>
 
       <nav class="menu__nav">
-        <button class="menu-btn menu-btn--primary" data-goto="setup">
+        <button class="menu-btn menu-btn--primary" id="btn-resume" hidden>
+          <span class="menu-btn__label">Continuar</span>
+          <span class="menu-btn__hint" id="resume-hint"></span>
+        </button>
+        <button class="menu-btn menu-btn--primary" id="btn-play" data-goto="setup">
           <span class="menu-btn__label">Jogar</span>
           <span class="menu-btn__hint">Enfrente o Stockfish</span>
         </button>
@@ -64,25 +71,28 @@
     </header>
 
     <div class="levels" id="levels" role="radiogroup" aria-label="Dificuldade"></div>
+    <p class="level-note" id="level-note"></p>
 
     <div class="setup-bottom">
-      <div class="setup-block">
-        <p class="eyebrow">Jogar com</p>
-        <div class="segmented" id="color-picker" role="radiogroup" aria-label="Cor">
-          <button data-color="w" role="radio"><img src="assets/pieces/wK.svg" alt=""> Brancas</button>
-          <button data-color="random" role="radio"><span class="half-king"><img src="assets/pieces/wK.svg" alt=""><img src="assets/pieces/bK.svg" alt=""></span> Sorteio</button>
-          <button data-color="b" role="radio"><img src="assets/pieces/bK.svg" alt=""> Pretas</button>
+      <div class="setup-blocks">
+        <div class="setup-block">
+          <p class="eyebrow">Jogar com</p>
+          <div class="segmented" id="color-picker" role="radiogroup" aria-label="Cor">
+            <button data-color="w" role="radio"><img src="assets/pieces/wK.svg" alt=""> Brancas</button>
+            <button data-color="random" role="radio"><span class="half-king"><img src="assets/pieces/wK.svg" alt=""><img src="assets/pieces/bK.svg" alt=""></span> Sorteio</button>
+            <button data-color="b" role="radio"><img src="assets/pieces/bK.svg" alt=""> Pretas</button>
+          </div>
         </div>
-      </div>
-      <div class="setup-block">
-        <p class="eyebrow">Seus poderes <button class="link-btn" data-goto="inventory">editar</button></p>
-        <div class="mini-loadout" id="setup-loadout"></div>
-      </div>
-      <div class="setup-block">
-        <p class="eyebrow">Poderes do bot</p>
-        <div class="segmented" id="bot-powers-picker" role="radiogroup" aria-label="Poderes do bot">
-          <button data-bot="off" role="radio">Sem poderes</button>
-          <button data-bot="on" role="radio" title="O bot escolhe 3 poderes diferentes dos seus e só usa quando vale a pena">3 poderes</button>
+        <div class="setup-block">
+          <p class="eyebrow">Seus poderes <button class="link-btn" data-goto="inventory">editar</button></p>
+          <div class="mini-loadout" id="setup-loadout"></div>
+        </div>
+        <div class="setup-block">
+          <p class="eyebrow">Poderes do bot</p>
+          <div class="segmented" id="bot-powers-picker" role="radiogroup" aria-label="Poderes do bot">
+            <button data-bot="off" role="radio">Sem poderes</button>
+            <button data-bot="on" role="radio" title="O bot escolhe 3 poderes diferentes dos seus e só usa quando vale a pena">3 poderes</button>
+          </div>
         </div>
       </div>
       <button class="cta" id="start-game">Começar partida</button>
@@ -112,6 +122,7 @@
         <div class="power-grid" id="power-grid"></div>
       </div>
       <aside class="power-detail" id="power-detail"></aside>
+      <div class="sheet-shade" data-close-detail></div>
     </div>
   </section>
 
@@ -174,19 +185,20 @@
             <strong>Você</strong>
             <span id="you-sub">Brancas</span>
           </div>
+          <p class="status status--mini"></p>
           <div class="captured" id="captured-bottom"></div>
         </div>
       </div>
 
       <aside class="game__side">
-        <div class="panel">
+        <div class="panel panel--status">
           <div class="panel__head">
             <span class="eyebrow">Status</span>
           </div>
-          <p class="status" id="status">Sua vez</p>
+          <p class="status">Sua vez</p>
         </div>
 
-        <div class="panel">
+        <div class="panel panel--powers">
           <div class="panel__head"><span class="eyebrow">Poderes</span></div>
           <div class="power-bar" id="power-bar"></div>
           <div class="power-hint-row">
@@ -202,17 +214,18 @@
           </div>
           <ol class="moves" id="moves"></ol>
           <div class="nav-bar" id="nav-bar">
-            <button data-nav="start" title="Início (Home)">⏮</button>
-            <button data-nav="prev" title="Voltar (←)">◀</button>
-            <button data-nav="next" title="Avançar (→)">▶</button>
-            <button data-nav="end" title="Posição atual (End)">⏭</button>
+            <button data-nav="start" title="Início (Home)" aria-label="Início"><svg class="ico ico--solid" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v14M19 5l-9 7 9 7z"/></svg></button>
+            <button data-nav="prev" title="Voltar (←)" aria-label="Voltar um lance"><svg class="ico ico--solid" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5l-9 7 9 7z"/></svg></button>
+            <button data-nav="next" title="Avançar (→)" aria-label="Avançar um lance"><svg class="ico ico--solid" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l9 7-9 7z"/></svg></button>
+            <button data-nav="end" title="Posição atual (End)" aria-label="Posição atual"><svg class="ico ico--solid" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5v14M5 5l9 7-9 7z"/></svg></button>
           </div>
         </div>
 
         <div class="game__actions">
-          <button class="ghost-btn" id="btn-flip" title="Virar tabuleiro">⇅ Virar</button>
-          <button class="ghost-btn" id="btn-resign">⚑ Desistir</button>
-          <button class="ghost-btn" id="btn-menu">☰ Menu</button>
+          <button class="ghost-btn" id="btn-draw" aria-pressed="false"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4.5L16.5 4l3.5 3.5L8.5 19z"/></svg> Marcar</button>
+          <button class="ghost-btn" id="btn-flip" title="Virar tabuleiro"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4"/></svg> Virar</button>
+          <button class="ghost-btn" id="btn-resign"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V4h12l-3 4.5 3 4.5H6"/></svg> Desistir</button>
+          <button class="ghost-btn" id="btn-menu"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg> Menu</button>
         </div>
       </aside>
     </div>

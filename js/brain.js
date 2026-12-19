@@ -10,21 +10,28 @@
 // (ver power-values.js).
 
 import {
-  legalMoves, play, endTurn, inCheck, gameResult, toUci, toFen, sqIdx, engineView, armyExcess,
+  legalMoves, play, endTurn, inCheck, gameResult, positionKey, toUci, toFen, sqIdx, step, forward, other,
+  engineView, isPlain, lurks,
 } from './rules.js';
-import { powerActions, LOCKED_TURNS } from './power-rules.js';
+import { powerActions, isBanned, LOCKED_TURNS } from './power-rules.js';
 import { getPower } from './powers.js';
 import { holdValue, soft } from './power-values.js';
 import { MATE } from './engine.js';
 
 /** Poderes que a cor da vez pode usar agora (sem olhar se há alvo). */
-export const readyPowers = (st) => (st.powerThisTurn || st.turnsDone[st.turn] < LOCKED_TURNS ? []
+export const readyPowers = (st) => (st.powerThisTurn || isBanned(st) || st.turnsDone[st.turn] < LOCKED_TURNS ? []
   : st.powers[st.turn].filter((p) => !p.used).map((p) => p.id));
 
-const hasEffects = (st) => st.walls.length > 0 || st.board.some((p) => p && (p.shield || p.trench || p.frozen));
 /** Algum efeito ainda vai valer depois do lance atual? */
-const lasts = (st) => st.walls.some((w) => w.until > st.turnNo) || st.board.some((p) => p?.trench > st.turnNo);
+const lasts = (st) => st.walls.some((w) => w.until > st.turnNo) || st.board.some((p) => p?.trench > st.turnNo) || lurks(st);
+/** Poderes sem efeito imediato: não adianta o bot tentar se desviar deles um lance antes. */
+const SLOW = ['vinganca', 'veterano', 'bomba', 'divisao', 'portal', 'proibicao', 'marca'];
+/** Servem só para impedir o adversário de usar um poder. */
+const COUNTERS = ['proibicao', 'marca'];
+
 const best = (list) => list.reduce((a, b) => (b > a ? b : a), -Infinity);
+/** A nota de uma posição vista por quem jogou o lance até ela (um mate fica um lance mais longe). */
+const flip = (cp) => (cp < -MATE / 2 ? -cp - 1 : -cp);
 /** Com o melhor lance da lista (o primeiro), leva mate à força? */
 const hopeless = (moves) => moves[0].value < -MATE / 2;
 
@@ -46,35 +53,47 @@ export class Brain {
   cancel() { this.deadline = 0; this.pool.drop(); }
 
   // ---------- avaliar ----------
-  /** Nota de uma posição para quem está na vez: { cp, pv }, ou null se o tempo acabou. */
-  async evaluate(st, depth, solid = false) {
-    let view = null;
-    if (hasEffects(st) || armyExcess(st.board, 'w') > 0 || armyExcess(st.board, 'b') > 0) {
-      const legal = legalMoves(st);
-      if (!legal.length) return { cp: inCheck(st) || inCheck(endTurn(st), st.turn) ? -MATE : 0, pv: [] };
-      view = engineView(st, { legal, solid });
-      if (!view.fen) return null;
-    }
-    const fen = view?.fen ?? toFen(st), only = !view || view.exact ? [] : view.moves;
+  async #ask(fen, depth, only = [], bias = 0) {
     const key = `${fen} ${depth} ${only}`;
     if (!this.notes.has(key)) this.notes.set(key, this.pool.analyse(fen, `depth ${depth}`, only, this.deadline));
     const r = await this.notes.get(key);
     const sure = r && Math.abs(r.cp) > MATE / 2; // mate é mate, sem desconto
-    return r && { cp: r.cp + (sure ? 0 : view?.bias ?? 0), pv: r.pv };
+    return r && { cp: r.cp + (sure ? 0 : bias), pv: r.pv };
   }
 
   /**
-   * Nota de uma posição em que a muralha ou a trincheira ainda vai durar. O Stockfish só
-   * respeita o efeito no lance imediato; por isso abrimos os próximos lances um a um,
-   * com o efeito valendo, e só então pedimos a nota.
+   * Nota de uma posição para quem está na vez: { cp, pv }, ou null se o tempo acabou. Os lances que
+   * o Stockfish não conhece (portal, peão veterano...) são jogados e avaliados um a um.
+   *   legal: se vier, só esses lances contam
+   *   nest:  quantas vezes um lance desses pode levar a outro
+   */
+  async evaluate(st, depth, { solid = false, legal = null, nest = 2 } = {}) {
+    if (!legal && isPlain(st)) return this.#ask(toFen(st), depth);
+    legal ??= legalMoves(st);
+    if (!legal.length) return { cp: inCheck(st) || inCheck(endTurn(st), st.turn) ? -MATE : 0, pv: [] };
+    const view = engineView(st, { legal, solid });
+    const odd = nest ? view.odd.filter((m) => !view.fen || m.capSq != null || m.portal) : [];
+    const notes = await Promise.all([
+      view.fen && this.#ask(view.fen, depth, view.exact ? [] : view.moves, view.bias),
+      ...odd.map(async (m) => {
+        const r = await this.evaluate(play(st, m), Math.max(1, depth - 1), { nest: nest - 1 });
+        return r && { cp: flip(r.cp), pv: [toUci(m), ...r.pv] };
+      }),
+    ]);
+    return notes.reduce((a, b) => (b && (!a || b.cp > a.cp) ? b : a), null);
+  }
+
+  /**
+   * Nota de uma posição em que um efeito ainda vai durar (muralha, trincheira, gelo, um portal pronto
+   * para ser usado...). O Stockfish só respeita o efeito no lance imediato; por isso abrimos os
+   * próximos lances um a um, com o efeito valendo, e só então pedimos a nota.
    */
   async unfold(st, depth, widths = [4, 3]) {
     if (!widths.length || !lasts(st)) return this.evaluate(st, depth);
-    const top = (await this.rank(st, 4)).slice(0, widths[0]);
+    const top = (await this.rank(st, Math.max(2, 4 - this.trim))).slice(0, widths[0]);
     if (!top.length) return this.evaluate(st, depth);
     const notes = await Promise.all(top.map((o) => this.unfold(o.state, depth, widths.slice(1))));
-    // cada lance aberto aqui deixa um mate a nosso favor um lance mais longe
-    const values = notes.filter(Boolean).map((r) => (r.cp < -MATE / 2 ? -r.cp - 1 : -r.cp));
+    const values = notes.filter(Boolean).map((r) => flip(r.cp));
     return values.length ? { cp: best(values), pv: [] } : null;
   }
 
@@ -90,45 +109,116 @@ export class Brain {
 
   /** Usos de poderes que vale a pena examinar, com uma nota rápida: [{ id, path, uci, state, value }]. */
   async survey(st, depth, normal, ids = readyPowers(st)) {
-    const found = ids.flatMap((id) => (getPower(id).free ? freeUses(st, id, normal) : spendingUses(st, id)));
-    await Promise.all(found.map(async (o) => {
-      // a muralha também serve para cortar linhas mais adiante: olhamos das duas formas
-      const rs = await Promise.all([this.evaluate(o.state, depth), o.id === 'muralha' ? this.evaluate(o.state, depth, true) : null]);
-      o.value = best(rs.filter(Boolean).map((r) => -r.cp));
-    }));
+    const found = ids.flatMap((id) => this.#uses(st, id, normal));
+    await Promise.all(found.map(async (o) => { o.value = await this.#glance(o, depth); }));
     return found.filter((o) => o.value > -Infinity).sort((a, b) => b.value - a.value);
+  }
+  #uses(st, id, normal) {
+    if (COUNTERS.includes(id)) return []; // dependem das ameaças do adversário: ver #choose
+    if (id === 'portal') return [];       // o efeito demora demais para o bot saber quanto vale
+    if (id === 'vinganca') return this.#vengeanceUses(st, normal);
+    if (id === 'coroacao') return crownUses(st);
+    if (getPower(id).free) return freeUses(st, id, normal);
+    const uses = spendingUses(st, id);
+    // o veterano só ameaça algo na hora se já houver uma peça inimiga na frente dele
+    return id !== 'veterano' ? uses : uses.filter(({ path: [i] }) => {
+      const ahead = st.board[step(i, 0, forward(st.turn))];
+      return ahead && ahead.color !== st.turn && ahead.type !== 'k';
+    });
+  }
+  async #glance(o, depth) {
+    if (o.judge || o.id === 'veterano') return (await this.verify(o, depth))?.value ?? -Infinity;
+    // a muralha também serve para cortar linhas mais adiante: olhamos das duas formas
+    const rs = await Promise.all([this.evaluate(o.state, depth), o.id === 'muralha' ? this.evaluate(o.state, depth, { solid: true }) : null]);
+    return best(rs.filter(Boolean).map((r) => -r.cp));
+  }
+
+  /**
+   * Vingança: só interessa se a melhor resposta do adversário for capturar uma peça. Como ele não sabe
+   * qual está marcada, a nota fica no meio do caminho entre ele cair na armadilha e escapar dela.
+   */
+  #vengeanceUses(st, normal) {
+    const actions = powerActions(st, 'vinganca');
+    return normal.slice(0, 3).flatMap((o) => {
+      const reply = legalMoves(o.state).find((m) => toUci(m) === o.pv[0]);
+      if (reply?.capSq == null || o.state.board[reply.from].type === 'k') return [];
+      const target = reply.capSq === o.move.to ? o.move.from : reply.capSq;
+      const a = actions.find((x) => x.path[0] === target);
+      if (!a) return [];
+      const state = play(a.state, o.move), caught = play(state, reply);
+      const others = legalMoves(state).filter((m) => m.capSq !== reply.capSq);
+      const judge = async (depth) => {
+        const [hit, dodge] = await Promise.all([
+          this.unfold(caught, Math.max(3, depth - 3)), others.length ? this.evaluate(state, depth, { legal: others }) : null,
+        ]);
+        return hit && { cp: -(hit.cp + Math.min(hit.cp, dodge ? -dodge.cp : Infinity)) / 2, pv: o.pv };
+      };
+      return [{ id: 'vinganca', path: a.path, uci: o.uci, move: o.move, state, judge }];
+    });
   }
 
   /** Confere a nota de uma opção com mais calma. */
   async verify(o, depth) {
-    const r = await (lasts(o.state) ? this.unfold(o.state, Math.max(3, depth - 3)) : this.evaluate(o.state, depth));
+    const r = await (o.judge?.(depth) ?? (lasts(o.state) ? this.unfold(o.state, Math.max(3, depth - 3)) : this.evaluate(o.state, depth)));
     return r && { ...o, value: -r.cp, pv: r.pv };
   }
 
-  // ---------- decidir ----------
+  // ---------- os perigos ----------
   /**
-   * Quanto a mais o adversário (que está na vez em st) conseguiria usando um poder agora,
-   * em vez do melhor lance normal dele. 0 = nenhum poder dele assusta.
+   * O poder mais perigoso que o adversário (que está na vez em st) pode usar agora e quanto ele
+   * ganharia a mais do que com o melhor lance normal: { cost, use }. cost 0 = nada assusta.
    */
   async threat(st, depth) {
-    const ids = readyPowers(st);
-    if (!ids.length) return 0;
+    const none = { cost: 0, use: null }, ids = readyPowers(st).filter((id) => !SLOW.includes(id));
+    if (!ids.length) return none;
     const normal = await this.rank(st, depth);
-    if (!normal.length) return 0;
+    if (!normal.length) return none;
     const net = (o) => soft(o.value) - holdValue(o.id, st.turnsDone[st.turn], normal[0].value);
     const scary = (await this.survey(st, depth, normal, ids)).sort((a, b) => net(b) - net(a)).slice(0, 3);
-    if (!scary.length || net(scary[0]) <= soft(normal[0].value)) return 0;
+    if (!scary.length || net(scary[0]) <= soft(normal[0].value)) return none;
     const sure = async (list) => (await Promise.all(list.map((o) => this.verify(o, depth + 3)))).filter(Boolean);
     const [plain, powers] = await Promise.all([sure(normal.slice(0, 2)), sure(scary)]);
-    return plain.length && powers.length ? Math.max(0, best(powers.map(net)) - best(plain.map((o) => soft(o.value)))) : 0;
+    if (!plain.length || !powers.length) return none;
+    const use = powers.reduce((a, b) => (net(b) > net(a) ? b : a));
+    return { cost: Math.max(0, net(use) - best(plain.map((o) => soft(o.value)))), use };
   }
 
+  /**
+   * O adversário tem uma Vingança ativa, e o bot não sabe em qual peça. Quanto ele arrisca, em média,
+   * se esta opção captura alguma coisa: a peça dele ficaria congelada no turno seguinte.
+   */
+  async ambush(st, o, depth) {
+    const i = taker(st, o);
+    if (i < 0 || o.state.board[i].type === 'k' || !st.vengeances.some((v) => v.color !== st.turn)) return 0;
+    const options = new Set(legalMoves(st).map((m) => m.capSq).filter((x) => x != null)); // peças que ele pode capturar agora
+    const board = o.state.board.slice();
+    board[i] = { ...board[i], frozen: st.turnNo + 2 };
+    const r = await this.unfold({ ...o.state, board }, depth);
+    return r ? Math.max(0, soft(o.value) - soft(-r.cp)) / (options.size + 1) : 0;
+  }
+
+  /** Anota na opção o que ela arrisca (risk) e o poder que mais assusta (scare). */
+  async #weigh(st, o, depth) {
+    const [{ cost, use }, ambush] = await Promise.all([this.threat(o.state, depth), this.ambush(st, o, depth)]);
+    o.risk = cost + ambush;
+    o.scare = use;
+  }
+
+  /** Quanto o gelo, os portais e os veteranos mudam a nota deste lance em relação ao que o Stockfish sozinho acharia. */
+  async #surprise(o, depth) {
+    if (isPlain(o.state) && !lurks(o.state)) return 0;
+    const board = o.state.board.map((p) => p && { ...p, frozen: undefined, veteran: undefined });
+    const r = await this.evaluate({ ...o.state, board, portals: [] }, depth, { nest: 0 });
+    return r ? o.value + r.cp : 0;
+  }
+
+  // ---------- decidir ----------
   /**
    * Decide o turno. Retorna { power: { id, path } | null, uci, gain, before, after }, em que
    * before e after são as notas do melhor lance normal e do poder escolhido.
    *   mind: até onde o bot enxerga neste nível (ver levels.js)
    *   past: posições da partida até aqui, para não empatar por repetição sem querer
-   *   base: promessa com o lance normal escolhido pelo Stockfish do nível
+   *   base: promessa com o lance normal escolhido pelo Stockfish do nível (null se ele não souber)
    */
   async think(st, { mind, past = [st], base = null }) {
     const t0 = performance.now();
@@ -142,14 +232,14 @@ export class Brain {
 
   async #choose(st, mind, past, base) {
     const shallow = Math.max(2, mind.shallow - this.trim), deep = Math.max(3, mind.deep - this.trim);
-    const ids = Math.random() < mind.notice ? readyPowers(st) : [];
+    const alert = Math.random() < mind.notice, ids = alert ? readyPowers(st) : [];
 
     // 1. olhada rápida em tudo
     const normal = await this.rank(st, shallow);
     if (this.late || !normal.length) return null;
     let lost = hopeless(normal); // se todo lance normal leva mate, não há por que guardar poder nenhum
     const price = (o) => (o.id && !lost ? holdValue(o.id, st.turnsDone[st.turn], normal[0].value) * (mind.price ?? 1) : 0);
-    const score = (o) => soft(o.value) - price(o) - (o.risk ?? 0);
+    const worth = (o) => soft(o.value) - (o.risk ?? 0), score = (o) => worth(o) - price(o);
     const byScore = (a, b) => score(b) - score(a);
     const quick = (await this.survey(st, shallow, normal, ids)).sort(byScore);
     if (this.late) return null;
@@ -160,8 +250,8 @@ export class Brain {
     const promising = quick.filter((o) => score(o) > bar && (count[o.id] = (count[o.id] ?? 0) + 1) <= 3).slice(0, 8);
     const verified = async (list) => (await Promise.all(list.map((o) => this.verify(o, deep)))).filter(Boolean);
     const [plain, spent] = await Promise.all([verified(normal.filter((o, i) => i < 4 || o.uci === uci)), verified(promising)]);
-    // pensando mais fundo, a melhor resposta do adversário pode ser outra: refaz os poderes livres
-    const free = await this.survey(st, deep, plain, ids.filter((id) => getPower(id).free));
+    // pensando mais fundo, a melhor resposta do adversário pode ser outra: refaz os poderes que dependem dela
+    const free = await this.survey(st, deep, plain, ids.filter((id) => getPower(id).free && id !== 'coroacao'));
     if (this.late || !plain.length) return null;
     for (const o of plain) {
       const end = past.length > 8 && gameResult(o.state, [...past, o.state]);
@@ -175,7 +265,11 @@ export class Brain {
     const uses = [...spent, ...free].sort(byScore).filter((o) => score(o) > score(plain[0]) - slack).slice(0, 5);
     const moves = plain.filter((o, i) => i < 3 || o.uci === uci);
     if (mind.guard && !this.late) {
-      await Promise.all([...moves, ...uses].map(async (o) => { o.risk = await this.threat(o.state, Math.max(2, shallow - 1)); }));
+      const weigh = (list) => Promise.all(list.map((o) => this.#weigh(st, o, Math.max(2, shallow - 1))));
+      await weigh([...moves, ...uses]);
+      const counters = this.#counterUses(st, ids, moves);
+      await weigh(counters);
+      uses.push(...counters);
     }
 
     // 4. tira-teima: entre tantas opções, alguma sempre parece boa só por erro de conta.
@@ -195,12 +289,33 @@ export class Brain {
     const top = rivals[0];
     if (worthIt()) {
       const { id, path, uci: move, value } = shots[0];
-      return { power: { id, path }, uci: move, gain: Math.round(soft(value) - soft(top.value)), before: top.value, after: value };
+      return { power: { id, path }, uci: move, gain: Math.round(worth(shots[0]) - worth(top)), before: top.value, after: value };
     }
-    const chosen = rivals.find((o) => o.uci === uci);
-    // o lance do Stockfish do nível vale, a não ser que caia num poder seu ou empate sem querer
-    const trap = chosen && (chosen.risk > 50 || chosen.draw) && score(top) - score(chosen) > 50;
-    return { power: null, uci: trap ? top.uci : uci ?? top.uci, gain: 0 };
+    return { power: null, uci: await this.#pickMove(st, rivals, uci, score, deep, alert), gain: 0 };
+  }
+
+  /**
+   * Sem poder para usar, vale o lance do Stockfish do nível. Só muda se ele cair num poder seu, se
+   * empatar sem querer ou se o melhor lance depender de um efeito que o Stockfish não enxerga.
+   */
+  async #pickMove(st, rivals, uci, score, depth, alert) {
+    const top = rivals[0], chosen = rivals.find((o) => o.uci === uci);
+    if (!chosen) return uci ?? top.uci;
+    if (score(top) - score(chosen) <= 50) return uci;
+    if (chosen.risk > 50 || chosen.draw) return top.uci;
+    if (!alert) return uci;
+    if (!isPlain(st) && engineView(st).odd.some((m) => toUci(m) === top.uci)) return top.uci;
+    const [gain, loss] = await Promise.all([top, chosen].map((o) => this.#surprise(o, depth)));
+    return gain - loss > 50 ? top.uci : uci;
+  }
+
+  /** Proibição e Marca do Caçador: os melhores lances normais, sem a ameaça que pesa sobre eles. */
+  #counterUses(st, ids, moves) {
+    return ids.filter((id) => COUNTERS.includes(id)).flatMap((id) => moves.filter((o) => o.scare).flatMap((o) => {
+      if (id === 'marca' && !['escudo', 'trincheira'].includes(o.scare.id)) return [];
+      const a = powerActions(st, id).find((x) => id === 'proibicao' || x.path[0] === o.scare.path[0]);
+      return a ? [{ ...o, id, path: a.path, state: play(a.state, o.move) }] : [];
+    }));
   }
 }
 
@@ -208,11 +323,17 @@ export class Brain {
 function spendingUses(st, id) {
   const seen = new Set();
   return powerActions(st, id).flatMap((a) => {
-    const key = toFen(a.state) + a.state.walls.map((w) => w.sq);
+    const key = positionKey(a.state);
     if (seen.has(key)) return [];
     seen.add(key);
     return [{ id, path: a.path, uci: null, state: a.state }];
   });
+}
+
+/** Coroação Temporária: todos os lances que a torre ou o bispo só faria como dama. */
+function crownUses(st) {
+  return powerActions(st, 'coroacao').flatMap((a) => legalMoves(a.state, { from: a.path[0] }).filter((m) => m.crown)
+    .map((move) => ({ id: 'coroacao', path: a.path, uci: toUci(move), move, state: play(a.state, move) })));
 }
 
 /**
@@ -222,11 +343,14 @@ function spendingUses(st, id) {
 function freeUses(st, id, normal) {
   const out = [];
   for (const a of powerActions(st, id)) {
-    const target = a.path[0];
-    const useful = normal.filter((o) => stops(id, target, o));
+    const useful = normal.filter((o) => stops(id, a.path[0], o));
     if (!useful.length) continue;
     const allowed = new Set(legalMoves(a.state).map(toUci));
-    for (const o of useful) if (allowed.has(o.uci)) out.push({ id, path: a.path, uci: o.uci, state: play(a.state, o.move) });
+    for (const { uci, move } of useful) {
+      if (!allowed.has(uci)) continue;
+      const state = play(a.state, move);
+      if (id !== 'guardacostas' || state.guards.length) out.push({ id, path: a.path, uci, move, state });
+    }
   }
   return out;
 }
@@ -236,4 +360,12 @@ function stops(id, target, { move, pv }) {
   if (id === 'congelar') return from(pv[0]) === target;
   const sq = target === move.from ? move.to : target; // onde a peça protegida vai estar
   return to(pv[0]) === sq || (id === 'trincheira' && !!pv[2] && from(pv[1]) !== sq && to(pv[2]) === sq);
+}
+
+/** Casa em que fica a peça que capturou alguma coisa nesta opção; -1 se ninguém capturou. */
+function taker(st, o) {
+  const lost = (s) => s.captured[other(st.turn)].length;
+  if (lost(o.state) === lost(st)) return -1;
+  if (o.move) return o.move.to;
+  return { camelo: o.path[1], rastro: o.path[1], lanca: o.path[1], bateevolta: o.path[0] }[o.id] ?? -1;
 }

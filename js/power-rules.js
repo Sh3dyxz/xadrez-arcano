@@ -4,10 +4,13 @@
 //   next: estado depois do efeito, antes de passar a vez
 //   mark: casas destacadas no tabuleiro { from, to }
 // powerActions() filtra essa lista pelas regras universais.
+//
+// Prazos: contando a partir do turno atual (st.turnNo), +1 é o próximo turno do adversário,
+// +3 é o segundo, +5 o terceiro e +7 o quarto.
 
 import {
-  step, forward, relRank, other, neighbors, isEmpty, isImmune, isStuck, isAttacked, attacksFrom,
-  castle, inCheck, kingSq, hasMoves, endTurn, SLIDES,
+  step, forward, relRank, onEdge, other, neighbors, isEmpty, isImmune, isStuck, attacksFrom, capture, promoted,
+  castle, inCheck, kingSq, hasMoves, legalMoves, endTurn, explode, SLIDES, ORTHO,
 } from './rules.js';
 import { getPower } from './powers.js';
 
@@ -19,23 +22,38 @@ const put = (st, changes) => {
   return { ...st, board };
 };
 const moved = (p) => ({ ...p, hasMoved: true });
+/** Coloca um efeito na peça da casa i. */
+const tag = (st, i, effect) => ({ path: [i], next: put(st, [[i, { ...st.board[i], ...effect }]]) });
+/** Leva uma peça de uma casa a outra, capturando quem estiver lá. */
+const go = (st, from, to) => {
+  const after = st.board[to] ? capture(st, to, from) : st;
+  return { path: [from, to], next: put(after, [[from, null], [to, moved(after.board[from])]]) };
+};
+/** Duas peças trocam de casa. */
+const swap = (st, a, b) => ({ path: [a, b], next: put(st, [[a, moved(st.board[b])], [b, moved(st.board[a])]]) });
+const newPawn = (st, i, hasMoved) => ({
+  ...put(st, [[i, { id: st.nextId, type: 'p', color: st.turn, hasMoved }]]), nextId: st.nextId + 1,
+});
+
 const squares = (st, test) => st.board.flatMap((p, i) => (p && test(p, i) ? [i] : []));
-const ownPawns = (st) => squares(st, (p) => p.type === 'p' && p.color === st.turn);
-const slide = (st, from, to) => ({ path: [from, to], next: put(st, [[from, null], [to, moved(st.board[from])]]) });
-const lose = (captured, color, type) => ({ ...captured, [color]: [...captured[color], type] });
+const own = (st, types, test = () => true) => squares(st, (p) => p.color === st.turn && types.includes(p.type) && test(p));
+const foes = (st, types) => squares(st, (p) => p.color !== st.turn && types.includes(p.type));
+const free = (p) => !isStuck(p); // congelada ou na trincheira, a peça não sai do lugar
+const empties = (st, list) => list.filter((t) => t >= 0 && isEmpty(st, t));
+/** Há na casa uma peça inimiga que pode ser capturada? spared: tipos que escapam. */
+const prey = (st, i, spared = 'k') => {
+  const v = st.board[i];
+  return !!v && v.color !== st.turn && !spared.includes(v.type) && !isImmune(v);
+};
+const stillHas = (st, color, ids) => st.powers[color].some((p) => !p.used && (!ids || ids.includes(p.id)));
 
 const GENERATORS = {
   passo(st) {
-    return ownPawns(st).filter((i) => !isStuck(st.board[i])).flatMap((i) =>
-      [-1, 1].map((df) => step(i, df, 0)).filter((t) => t >= 0 && isEmpty(st, t)).map((t) => slide(st, i, t)));
+    return own(st, 'p', free).flatMap((i) => empties(st, [step(i, -1, 0), step(i, 1, 0)]).map((t) => go(st, i, t)));
   },
 
   recuo(st) {
-    const us = st.turn;
-    return ownPawns(st).filter((i) => !isStuck(st.board[i]))
-      .map((i) => [i, step(i, 0, -forward(us))])
-      .filter(([, t]) => t >= 0 && relRank(t, us) >= 2 && isEmpty(st, t))
-      .map(([i, t]) => slide(st, i, t));
+    return own(st, 'p', free).flatMap((i) => empties(st, [step(i, 0, -forward(st.turn))]).map((t) => go(st, i, t)));
   },
 
   roque(st) {
@@ -47,29 +65,28 @@ const GENERATORS = {
   },
 
   metamorfose(st) {
-    return squares(st, (p) => p.color === st.turn && (p.type === 'n' || p.type === 'b')).map((i) => ({
-      path: [i], next: put(st, [[i, { ...st.board[i], type: st.board[i].type === 'n' ? 'b' : 'n' }]]),
-    }));
+    return own(st, 'nb').map((i) => tag(st, i, { type: st.board[i].type === 'n' ? 'b' : 'n' }));
+  },
+
+  trote(st) {
+    return own(st, 'n', free).flatMap((i) => empties(st, ORTHO.map(([f, r]) => step(i, f, r))).map((t) => go(st, i, t)));
   },
 
   salto(st) {
-    const us = st.turn, out = [];
-    for (const i of squares(st, (p) => p.color === us && (p.type === 'b' || p.type === 'r') && !isStuck(p))) {
+    const out = [];
+    for (const i of own(st, 'br', free)) {
       for (const [f, r] of SLIDES[st.board[i].type]) {
         let t = step(i, f, r);
         while (t >= 0 && isEmpty(st, t)) t = step(t, f, r);
-        if (t < 0 || st.board[t]?.color !== us) continue; // só pula peça própria
-        for (t = step(t, f, r); t >= 0 && isEmpty(st, t); t = step(t, f, r)) out.push(slide(st, i, t));
+        if (t < 0 || st.board[t]?.color !== st.turn) continue; // só pula peça própria
+        for (t = step(t, f, r); t >= 0 && isEmpty(st, t); t = step(t, f, r)) out.push(go(st, i, t));
       }
     }
     return out;
   },
 
   marcha(st) {
-    const us = st.turn;
-    const steps = ownPawns(st).filter((i) => !isStuck(st.board[i]))
-      .map((i) => [i, step(i, 0, forward(us))])
-      .filter(([, t]) => relRank(t, us) < 8 && isEmpty(st, t));
+    const steps = own(st, 'p', free).flatMap((i) => empties(st, [step(i, 0, forward(st.turn))]).map((t) => [i, t]));
     return steps.flatMap(([a, ta]) => steps.filter(([b]) => b !== a).map(([b, tb]) => ({
       path: [a, b],
       next: put(st, [[a, null], [b, null], [ta, moved(st.board[a])], [tb, moved(st.board[b])]]),
@@ -78,111 +95,181 @@ const GENERATORS = {
   },
 
   camelo(st) {
-    const us = st.turn, out = [];
-    for (const i of squares(st, (p) => p.type === 'n' && p.color === us && !isStuck(p))) {
-      for (const [f, r] of [[3, 1], [3, -1], [-3, 1], [-3, -1], [1, 3], [1, -3], [-1, 3], [-1, -3]]) {
-        const t = step(i, f, r);
-        if (t < 0) continue;
-        const v = st.board[t];
-        if (isEmpty(st, t)) out.push(slide(st, i, t));
-        else if (v && v.color !== us && v.type !== 'k' && !isImmune(v)) {
-          const a = slide(st, i, t);
-          a.next.captured = lose(st.captured, v.color, v.type);
-          out.push(a);
-        }
-      }
-    }
-    return out;
+    const leaps = [[3, 1], [3, -1], [-3, 1], [-3, -1], [1, 3], [1, -3], [-1, 3], [-1, -3]];
+    return own(st, 'n', free).flatMap((i) => leaps.map(([f, r]) => step(i, f, r))
+      .filter((t) => t >= 0 && (isEmpty(st, t) || prey(st, t))).map((t) => go(st, i, t)));
   },
 
   trincheira(st) {
-    return ownPawns(st).map((i) => ({ path: [i], next: put(st, [[i, { ...st.board[i], trench: st.turnNo + 3 }]]) }));
+    return own(st, 'p', (p) => !p.marked).map((i) => tag(st, i, { trench: st.turnNo + 3 }));
   },
 
   muralha(st) {
     const near = neighbors(kingSq(st, other(st.turn)));
-    return st.board.flatMap((_, i) => (isEmpty(st, i) && !near.includes(i)
-      ? [{ path: [i], next: { ...st, walls: [...st.walls, { sq: i, until: st.turnNo + 3 }] } }] : []));
+    return empties(st, st.board.map((_, i) => i)).filter((i) => !near.includes(i))
+      .map((i) => ({ path: [i], next: { ...st, walls: [...st.walls, { sq: i, until: st.turnNo + 3 }] } }));
   },
 
   empurrao(st) {
-    const them = other(st.turn);
-    return squares(st, (p) => p.type === 'p' && p.color === them)
-      .map((i) => [i, step(i, 0, -forward(them))])
-      .filter(([, t]) => t >= 0 && relRank(t, them) >= 2 && isEmpty(st, t))
-      .map(([i, t]) => slide(st, i, t));
+    return foes(st, 'p').flatMap((i) => empties(st, [step(i, 0, forward(st.turn))]).map((t) => go(st, i, t)));
   },
 
   renascimento(st) {
     const us = st.turn, lost = st.captured[us], k = lost.indexOf('p');
     if (k < 0) return [];
     const captured = { ...st.captured, [us]: lost.filter((_, j) => j !== k) };
-    return st.board.flatMap((_, i) => (relRank(i, us) === 2 && isEmpty(st, i)
-      ? [{ path: [i], next: { ...put(st, [[i, { id: st.nextId, type: 'p', color: us, hasMoved: false }]]), nextId: st.nextId + 1, captured } }] : []));
+    return empties(st, st.board.map((_, i) => i)).filter((i) => relRank(i, us) === 2)
+      .map((i) => ({ path: [i], next: { ...newPawn(st, i, false), captured } }));
   },
 
   kamikaze(st) {
-    const us = st.turn, them = other(us);
-    return ownPawns(st).flatMap((i) => neighbors(i)
-      .filter((t) => { const v = st.board[t]; return v?.type === 'p' && v.color === them && !isImmune(v); })
-      .map((t) => ({
-        path: [i, t],
-        next: { ...put(st, [[i, null], [t, null]]), captured: lose(lose(st.captured, us, 'p'), them, 'p') },
-      })));
+    return own(st, 'p').flatMap((i) => neighbors(i).filter((t) => prey(st, t, 'nbrqk'))
+      .map((t) => ({ path: [i, t], next: capture(capture(st, i), t) })));
   },
 
-  troca(st) {
-    const us = st.turn;
-    const ok = (i) => { const p = st.board[i]; return p?.color === us && p.type !== 'k' && !isStuck(p); };
-    const fits = (p, to) => p.type !== 'p' || (relRank(to, us) > 1 && relRank(to, us) < 8);
-    return squares(st, (_, i) => ok(i)).flatMap((i) => neighbors(i)
-      .filter((t) => ok(t) && fits(st.board[i], t) && fits(st.board[t], i))
-      .map((t) => ({ path: [i, t], next: put(st, [[i, moved(st.board[t])], [t, moved(st.board[i])]]) })));
+  rastro(st) {
+    // a muralha que fica para trás não pode nascer ao lado do rei inimigo
+    const near = neighbors(kingSq(st, other(st.turn)));
+    return own(st, 'rb', free).filter((i) => !near.includes(i))
+      .flatMap((i) => attacksFrom(st, i).filter((t) => !st.board[t] || prey(st, t)).map((t) => {
+        const a = go(st, i, t);
+        return { ...a, next: { ...a.next, walls: [...a.next.walls, { sq: i, until: st.turnNo + 1 }] } };
+      }));
   },
 
-  escudo(st) {
-    const us = st.turn, enemyKing = kingSq(st, other(us));
-    return squares(st, (p, i) => p.color === us && p.type !== 'k' && p.type !== 'q' && !attacksFrom(st, i).includes(enemyKing))
-      .map((i) => ({ path: [i], next: put(st, [[i, { ...st.board[i], shield: st.turnNo + 1 }]]) }));
-  },
-
-  promocao(st) {
-    const us = st.turn;
-    return ownPawns(st).filter((i) => relRank(i, us) === 6).flatMap((i) => ['n', 'b'].map((type) => {
-      const { trench, ...p } = st.board[i]; // deixa de ser peão: a trincheira acaba
-      return { path: [i, type], next: put(st, [[i, moved({ ...p, type })]]), mark: { from: i, to: i } };
+  lanca(st) {
+    const up = forward(st.turn);
+    return own(st, 'p', free).flatMap((i) => [-1, 1].flatMap((df) => {
+      const mid = step(i, df, up), t = step(i, 2 * df, 2 * up);
+      return t >= 0 && isEmpty(st, mid) && prey(st, t, 'kq') ? [go(st, i, t)] : [];
     }));
   },
 
+  bomba(st) {
+    return foes(st, 'p').filter((i) => !st.board[i].bomb).map((i) => tag(st, i, { bomb: st.turnNo + 5 }));
+  },
+
+  proibicao(st) {
+    const them = other(st.turn);
+    if (!stillHas(st, them)) return []; // não haveria o que proibir
+    return [{ path: [], next: { ...st, bans: [...st.bans, { color: them, until: st.turnNo + 1 }] } }];
+  },
+
+  marca(st) {
+    if (!stillHas(st, other(st.turn), ['escudo', 'trincheira'])) return []; // a marca não faria nada
+    return foes(st, 'pnbrq').map((i) => tag(st, i, { marked: st.turnNo + 5 }));
+  },
+
+  vinganca(st) {
+    return own(st, 'pnbrq').map((i) => ({
+      path: [i], next: { ...st, vengeances: [...st.vengeances, { color: st.turn, piece: st.board[i].id, until: st.turnNo + 3 }] },
+    }));
+  },
+
+  troca(st) {
+    const mine = own(st, 'pnbrq', free);
+    return mine.flatMap((i) => neighbors(i).filter((t) => mine.includes(t)).map((t) => swap(st, i, t)));
+  },
+
+  escudo(st) {
+    const enemyKing = kingSq(st, other(st.turn));
+    return own(st, 'pnbr', (p) => !p.marked).filter((i) => !attacksFrom(st, i).includes(enemyKing))
+      .map((i) => tag(st, i, { shield: st.turnNo + 1 }));
+  },
+
+  promocao(st) {
+    return own(st, 'p').filter((i) => relRank(i, st.turn) === 6).flatMap((i) => ['n', 'b'].map((type) => ({
+      path: [i, type], next: put(st, [[i, promoted(st.board[i], type)]]), mark: { from: i, to: i },
+    })));
+  },
+
+  portal(st) {
+    const open = empties(st, st.board.map((_, i) => i));
+    return open.flatMap((a) => open.filter((b) => b !== a).map((b) => ({
+      path: [a, b], next: { ...st, portals: [...st.portals, { color: st.turn, squares: [a, b], until: st.turnNo + 7 }] },
+    })));
+  },
+
+  bateevolta(st) {
+    return own(st, 'n', free).flatMap((i) => attacksFrom(st, i).filter((t) => prey(st, t))
+      .map((t) => ({ path: [i, t], next: capture(st, t, i) })));
+  },
+
+  cerco(st) {
+    const allies = own(st, 'pnbrq');
+    return foes(st, 'pnbr').filter((i) => prey(st, i) && neighbors(i).filter((t) => allies.includes(t)).length >= 2)
+      .map((i) => ({ path: [i], next: capture(st, i) }));
+  },
+
+  veterano(st) {
+    return own(st, 'p', (p) => !p.veteran).map((i) => tag(st, i, { veteran: true }));
+  },
+
+  trocainimiga(st) {
+    const theirs = foes(st, 'pnbr');
+    return theirs.flatMap((i) => neighbors(i).filter((t) => theirs.includes(t)).map((t) => swap(st, i, t)));
+  },
+
+  guardacostas(st) {
+    const pawns = own(st, 'p', (p) => !isImmune(p)); // imune a captura, o peão não poderia cair no lugar de ninguém
+    return own(st, 'pnbrq', (p) => !isImmune(p)).flatMap((i) => neighbors(i)
+      .filter((t) => pawns.includes(t) && !(st.board[i].type === 'p' && onEdge(t))) // um peão não pode ir parar na 1ª fileira
+      .map((t) => ({
+        path: [i, t],
+        next: { ...st, guards: [...st.guards, { piece: st.board[i].id, pawn: st.board[t].id, until: st.turnNo + 1 }] },
+      })));
+  },
+
   congelar(st) {
-    return squares(st, (p) => p.color !== st.turn && p.type !== 'k' && p.type !== 'q')
-      .map((i) => ({ path: [i], next: put(st, [[i, { ...st.board[i], frozen: st.turnNo + 1 }]]) }));
+    return foes(st, 'pnbr').map((i) => tag(st, i, { frozen: st.turnNo + 1 }));
+  },
+
+  coroacao(st) {
+    return own(st, 'rb', free).map((i) => tag(st, i, { crown: st.turnNo }))
+      .filter(({ path, next }) => legalMoves(next, { from: path[0] }).some((m) => m.crown)); // só se houver um lance de dama
+  },
+
+  divisao(st) {
+    const pawns = own(st, 'p'), back = -forward(st.turn);
+    if (pawns.length >= 8) return [];
+    return pawns.flatMap((i) => empties(st, [[-1, 0], [1, 0], [-1, back], [0, back], [1, back]].map(([f, r]) => step(i, f, r)))
+      .map((t) => ({ path: [i, t], next: newPawn(st, t, true) })));
+  },
+
+  trocareal(st) {
+    return own(st, 'p', free).flatMap((i) => own(st, 'q', free).map((q) => swap(st, i, q)));
   },
 };
 
 /** Estado depois de usar o poder: marcado como gasto e, se gasta turno, com a vez passada. */
-function finish(st, id, action) {
-  const us = st.turn, free = getPower(id).free;
-  const next = {
-    ...action.next,
+function finish(st, id, next) {
+  const us = st.turn;
+  const done = {
+    ...next,
     powers: { ...st.powers, [us]: st.powers[us].map((p) => (p.id === id ? { ...p, used: true } : p)) },
     lastPower: { ...st.lastPower, [us]: id },
     powerThisTurn: true,
   };
-  return free ? next : endTurn({ ...next, ep: null, half: 0 });
+  return getPower(id).free ? done : endTurn({ ...done, ep: null, half: 0 });
 }
+
+/** Nenhum poder leva um peão à 1ª fileira do dono nem à última. Só a Troca Real pode usar a 1ª. */
+const pawnsFit = (before, after, id) => after.board.every((p, i) => p?.type !== 'p' || !onEdge(i)
+  || before.board[i]?.id === p.id || (id === 'trocareal' && relRank(i, p.color) === 1));
 
 /** Todas as formas LEGAIS de usar o poder agora: [{ path, mark, state }]. */
 export function powerActions(st, id) {
-  const us = st.turn, them = other(us), free = getPower(id).free;
-  if (!free && inCheck(st)) return [];
-  return GENERATORS[id](st).map((a) => ({
-    path: a.path,
-    mark: a.mark ?? { from: a.path[0], to: a.path[1] ?? a.path[0] },
-    state: finish(st, id, a),
-  })).filter(({ state }) => (free
-    ? hasMoves(state)                                   // ainda precisa sobrar um lance normal
-    : !inCheck(state, us) && !isAttacked(state, kingSq(state, them), us))); // não expõe o próprio rei nem dá xeque
+  const us = st.turn, isFree = getPower(id).free;
+  if (!isFree && inCheck(st)) return [];
+  const legal = ({ state }) => (isFree
+    ? hasMoves(state)                                              // ainda precisa sobrar um lance normal
+    : !inCheck(state, us) && !inCheck(state) && pawnsFit(st, state, id)); // não expõe o próprio rei nem dá xeque
+  const list = GENERATORS[id]({ ...st, events: [] }).map(({ path, next, mark }) => ({
+    path, mark: mark ?? { from: path[0], to: path[1] ?? path[0] }, state: finish(st, id, next),
+  }));
+  // abrir portais não mexe em peça nenhuma: se um par pode, todos os outros (são mais de mil) também podem
+  const ok = id === 'portal' && list.length && legal(list[0]) ? list : list.filter(legal);
+  return isFree ? ok : ok.map((a) => ({ ...a, state: explode(a.state) }));
 }
 
 /** Diz se o poder pode ser usado agora e, se não, por quê. */
@@ -192,8 +279,11 @@ export function powerStatus(st, color, id) {
   const left = LOCKED_TURNS - st.turnsDone[color];
   if (left > 0) return { ok: false, reason: `Os poderes são liberados no seu ${LOCKED_TURNS + 1}º turno.` };
   if (st.turn !== color) return { ok: false, reason: 'Espere a sua vez.' };
+  if (isBanned(st)) return { ok: false, reason: 'O bot usou Proibição: nenhum poder neste turno.' };
   if (st.powerThisTurn) return { ok: false, reason: 'Só um poder por turno. Agora faça seu lance.' };
   if (!getPower(id).free && inCheck(st)) return { ok: false, reason: 'Em xeque, só poderes livres podem ser usados.' };
   const actions = powerActions(st, id);
-  return actions.length ? { ok: true, actions } : { ok: false, reason: 'Nenhum alvo válido nesta posição.' };
+  return actions.length ? { ok: true, actions } : { ok: false, reason: getPower(id).none ?? 'Nenhum alvo válido nesta posição.' };
 }
+/** Quem está na vez foi proibido de usar poderes neste turno? */
+export const isBanned = (st) => st.bans.some((b) => b.color === st.turn);

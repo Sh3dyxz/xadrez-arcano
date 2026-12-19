@@ -1,6 +1,7 @@
 // Distribui partidas entre vários trabalhadores e junta os resultados.
 // Uso, no console da página:
 //   await lab.run('train', 1, 120); lab.prices()                  refaz a tabela de js/power-values.js
+//   await lab.run('train', 1, 120, { ids: ['cerco'] })            só alguns poderes
 //   await lab.run('match', 1, 60, { a, b, sameKit }); lab.summary()   dois bots se enfrentam
 
 export const lab = { results: [], errors: [], done: 0, total: 0, running: false };

@@ -3,25 +3,27 @@
 //  - o cérebro de poderes (brain.js), que vê se vale mais a pena usar um poder agora.
 
 import { Engine } from './engine.js';
-import { legalMoves, toUci, engineView, other } from './rules.js';
+import { legalMoves, toUci, engineView, hideSecrets, lurks, other } from './rules.js';
 
 const BRAIN_URL = new URL('./brain-worker.js', import.meta.url);
+/** Celular, tablet ou computador com pouca memória (4 GB ou menos). */
+const LIGHT = matchMedia('(pointer: coarse)').matches || navigator.deviceMemory <= 4;
 /**
  * Quantos Stockfish auxiliares o cérebro usa: metade do processador, no máximo 6, para sobrar
- * folga. Cada um ocupa uns 130 MB; com 4 GB de memória ou menos, são no máximo 2.
+ * folga. Cada um ocupa uns 130 MB, então em aparelhos leves são no máximo 2.
  */
-const HELPERS = Math.max(1, Math.min((navigator.deviceMemory ?? 8) > 4 ? 6 : 2, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
+const HELPERS = Math.max(1, Math.min(LIGHT ? 2 : 6, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
 
 export class Bot {
   #engine = null;
   #ready = null;   // promessa: Stockfish configurado para a partida atual
-  #brain = null;   // Web Worker do cérebro, ligado só quando há poderes em jogo
+  #brain = null;   // Web Worker do cérebro, ligado só quando é preciso
   #request = 0;
   #waiting = null; // { id, resolve } do pedido em andamento
 
   /** Começa a carregar o Stockfish antes da hora, ainda no menu. */
   warmUp() {
-    if (!this.#engine || this.#engine.failed) this.#engine = new Engine();
+    if (!this.#engine || this.#engine.failed) this.#engine = new Engine({ hash: LIGHT ? 16 : 32 });
     return this.#engine;
   }
 
@@ -35,13 +37,13 @@ export class Bot {
 
   /** Escolhe o turno: { power: { id, path } | null, uci, gain }. */
   async choose(state, past) {
-    const legal = legalMoves(state);
+    const st = hideSecrets(state, state.turn), legal = legalMoves(st), view = engineView(st, { legal });
     const anyMove = () => toUci(legal[Math.floor(Math.random() * legal.length)]);
     if (Math.random() < (this.level.engine.blunder ?? 0)) return { power: null, uci: anyMove(), gain: 0 };
 
-    const base = this.#normalMove(state, legal).then((uci) => uci ?? anyMove());
-    if (!this.withPowers || !this.#powersInPlay(state)) return { power: null, uci: await base, gain: 0 };
-    return (await this.#askBrain(state, past, base)) ?? { power: null, uci: await base, gain: 0 };
+    const base = this.#normalMove(view);
+    const plan = this.#needsBrain(st, view) && await this.#askBrain(st, past.map((h) => hideSecrets(h, st.turn)), base);
+    return plan?.power || plan?.uci ? plan : { power: null, uci: (await base) ?? anyMove(), gain: 0 };
   }
 
   /** Para de pensar (o jogador desistiu ou saiu). */
@@ -50,25 +52,26 @@ export class Bot {
     this.#brain?.postMessage({ type: 'cancel' });
   }
 
-  /** Lance normal escolhido pelo Stockfish do nível; null se ele falhar. */
-  async #normalMove(state, legal) {
+  /** Lance normal escolhido pelo Stockfish do nível; null se ele falhar ou não entender a posição. */
+  async #normalMove(view, retry = true) {
     try {
       await this.#ready;
-      const view = engineView(state, { legal });
       const uci = view.fen && await this.warmUp().bestMove(view.fen, this.level.engine.go, view.moves);
-      return legal.some((m) => toUci(m) === uci) ? uci : null;
+      return view.moves.includes(uci) ? uci : null;
     } catch {
-      // o motor caiu: religa para os próximos lances
+      // o motor caiu, ou o celular ficou bloqueado no meio da conta: religa e tenta mais uma vez
+      this.#engine.stop();
       this.#ready = this.warmUp().configure(this.level);
       this.#ready.catch(() => {});
-      return null;
+      return retry ? this.#normalMove(view, false) : null;
     }
   }
 
-  /** Ainda há poder para o bot usar, ou poder seu com que ele deva se preocupar? */
-  #powersInPlay(state) {
-    const left = (color) => state.powers[color].some((p) => !p.used);
-    return left(state.turn) || (this.level.mind.guard && left(other(state.turn)));
+  /** Há um efeito que o Stockfish não entende, um poder para o bot usar ou um seu com que ele deva se preocupar? */
+  #needsBrain(st, view) {
+    if (view.odd.length || lurks(st)) return true;
+    const left = (color) => st.powers[color].some((p) => !p.used);
+    return this.withPowers && (left(st.turn) || (this.level.mind.guard && (left(other(st.turn)) || st.vengeances.length > 0)));
   }
 
   #wakeBrain() {

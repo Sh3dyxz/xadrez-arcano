@@ -5,14 +5,13 @@ export const setSound = (v) => { soundOn = v; };
 
 function ac() {
   if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-  if (ctx.state === 'suspended') ctx.resume();
+  if (ctx.state !== 'running') ctx.resume(); // parado até o primeiro toque, ou por uma ligação no celular
   return ctx;
 }
 
 // "Toc" de madeira: ruído curto filtrado + um tom grave
-function knock(vol = 0.5, freq = 900, body = 160) {
+function knock(vol = 0.5, freq = 900, body = 160, len = 0.08) {
   const a = ac(), t = a.currentTime;
-  const len = 0.08;
   const buf = a.createBuffer(1, a.sampleRate * len, a.sampleRate);
   const d = buf.getChannelData(0);
   for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 4);
@@ -23,10 +22,10 @@ function knock(vol = 0.5, freq = 900, body = 160) {
   src.start(t);
 
   const o = a.createOscillator(); o.type = 'sine';
-  o.frequency.setValueAtTime(body, t); o.frequency.exponentialRampToValueAtTime(body * 0.6, t + 0.09);
+  o.frequency.setValueAtTime(body, t); o.frequency.exponentialRampToValueAtTime(body * 0.6, t + len * 1.1);
   const og = a.createGain();
-  og.gain.setValueAtTime(vol * 0.6, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
-  o.connect(og).connect(a.destination); o.start(t); o.stop(t + 0.13);
+  og.gain.setValueAtTime(vol * 0.6, t); og.gain.exponentialRampToValueAtTime(0.001, t + len * 1.5);
+  o.connect(og).connect(a.destination); o.start(t); o.stop(t + len * 1.6);
 }
 
 function tone(freq, start, dur, vol = 0.12, type = 'sine') {
@@ -42,6 +41,7 @@ export const sfx = {
   move()    { if (soundOn) knock(0.45, 1100, 170); },
   capture() { if (soundOn) { knock(0.7, 700, 120); setTimeout(() => knock(0.25, 1600, 220), 35); } },
   check()   { if (soundOn) { knock(0.45, 1100, 170); tone(880, 0.02, 0.35, 0.08, 'triangle'); tone(1320, 0.1, 0.4, 0.05, 'triangle'); } },
+  boom()    { if (soundOn) { knock(1, 240, 75, 0.45); knock(0.5, 900, 110); } },
   click()   { if (soundOn) tone(1400, 0, 0.06, 0.03, 'triangle'); },
   start()   { if (soundOn) [392, 523, 659].forEach((f, i) => tone(f, i * 0.08, 0.5, 0.07, 'triangle')); },
   win()     { if (soundOn) [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.11, 0.8, 0.08, 'triangle')); },

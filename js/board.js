@@ -12,11 +12,23 @@ const toggle = (map, key, color) => {
 export const pieceUrl = (color, type) => `assets/pieces/${color}${type.toUpperCase()}.svg`;
 
 // ---------- efeitos dos poderes no tabuleiro ----------
-const FX_LABEL = { shield: 'Escudo', trench: 'Trincheira', frozen: 'Congelada', wall: 'Muralha' };
-// left: quantos turnos ainda dura; yours: se esses turnos são seus ou do bot
-const badge = ({ kind, left, yours }) => {
+const FX_LABEL = {
+  shield: 'Escudo', trench: 'Trincheira', frozen: 'Congelada', bomb: 'Bomba-Relógio', marked: 'Marca do Caçador',
+  guard: 'Guarda-Costas', vengeance: 'Vingança', wall: 'Muralha', portal: 'Portal',
+};
+/** Contadores no canto da casa. left: quantos turnos o efeito ainda dura; yours: se esses turnos são seus ou do bot. */
+const badges = (effects) => `<span class="fx-badges">${effects.filter((f) => f.left).map(({ kind, left, yours }) => {
   const turns = left === 1 ? `1 turno ${yours ? 'seu' : 'do bot'}` : `${left} turnos ${yours ? 'seus' : 'do bot'}`;
   return `<b class="fx-badge fx-badge--${kind}" title="${FX_LABEL[kind]}: ${turns}">${left}</b>`;
+}).join('')}</span>`;
+const art = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const FX_ART = {
+  bomb: art('<circle cx="10" cy="14.5" r="7.4" fill="#29262f" stroke="#fff" stroke-width="1.4"/><path d="M15.4 9l2.2-2.2c.6-1.2 1.6-1.9 3-2" stroke="#29262f" stroke-width="2.4"/><path d="M6.6 13c.4-1.7 1.4-2.6 3-3" stroke="#fff" stroke-width="1.5" opacity=".75"/><circle cx="21" cy="4.5" r="2.4" fill="#ff8a3c"/>'),
+  marked: art('<circle cx="12" cy="12" r="8.2" stroke="#d93a2f" stroke-width="1.5"/><path d="M12 1v5.5M12 17.5V23M1 12h5.5M17.5 12H23" stroke="#d93a2f" stroke-width="1.9"/>'),
+  veteran: art('<path d="M6 1.5h12l-3.5 8h-5z" fill="#b23a3a" stroke="#fff" stroke-width="1"/><circle cx="12" cy="15.5" r="7" fill="#e8b84a" stroke="#6b4a12" stroke-width="1.4"/><path d="M12 11l1.4 2.8 3.1.4-2.3 2.2.6 3-2.8-1.4-2.8 1.4.6-3-2.3-2.2 3.1-.4z" fill="#6b4a12"/>'),
+  crown: art('<path d="M3.5 19L2 6.5 7.5 11 12 3l4.5 8L22 6.5 20.5 19z" fill="#f3c755" stroke="#6b4a12" stroke-width="1.5"/>'),
+  guardian: art('<path d="M12 2l8 3v6.5c0 5.3-3.4 8.8-8 10.5-4.6-1.7-8-5.2-8-10.5V5z" fill="#3c9a63" stroke="#fff" stroke-width="1.5"/><path d="M8.5 12l2.5 2.5 4.5-5" stroke="#fff" stroke-width="2"/>'),
+  vengeance: art('<path d="M12 1.5l3 5V14H9V6.5z" fill="#e9e4f5" stroke="#4b2160" stroke-width="1.5"/><path d="M5.5 14h13M12 14v6.5M9.5 21h5" stroke="#4b2160" stroke-width="3"/>'),
 };
 const WALL_SVG = '<svg viewBox="0 0 40 40"><rect x="2" y="2" width="36" height="36" rx="3" fill="#4a4650"/>'
   + [[3, 3, 16], [21, 3, 16], [3, 12, 8], [13, 12, 14], [29, 12, 8], [3, 21, 16], [21, 21, 16], [3, 30, 8], [13, 30, 14], [29, 30, 8]]
@@ -43,7 +55,7 @@ export class Board {
     this.orientation = 'w';
     this.showHints = true;
     this.pieceEls = new Map(); // square -> element
-    this.wallEls = new Map();  // square -> element
+    this.thingEls = new Map(); // muralhas e portais: "wall e4" -> element
     this.targeting = null;
     this.state = { position: [], lastMove: null, check: null };
     this.selected = null;
@@ -52,7 +64,11 @@ export class Board {
     this.arrowsEl = el.querySelector('#arrows');
     this.marks = new Map();   // casa -> cor
     this.arrows = new Map();  // "e2e4" -> cor
-    this.annot = null;        // marcação sendo desenhada com o botão direito
+    this.annot = null;        // marcação sendo desenhada
+    this.drawing = false;     // modo "marcar" ligado?
+    this.cutAt = -Infinity;   // quando o celular tomou um arraste para si pela última vez
+    this.fingerEl = document.createElement('div'); // círculo na casa embaixo do dedo
+    this.fingerEl.className = 'finger';
     this.#buildSquares();
     this.#bindInput();
   }
@@ -99,9 +115,9 @@ export class Board {
   setOrientation(color) {
     this.orientation = color;
     this.#buildSquares();
-    for (const [sq, el] of [...this.pieceEls, ...this.wallEls]) {
+    for (const [key, el] of [...this.pieceEls, ...this.thingEls]) {
       el.style.transition = 'none';
-      this.#place(el, sq);
+      this.#place(el, key.slice(-2));
       el.offsetWidth; // força o reflow para não animar a virada
       el.style.transition = '';
     }
@@ -112,12 +128,13 @@ export class Board {
   // ---------- peças ----------
   /**
    * position: [{ id, square, type, color, fx: [{ kind, left, yours }] }]
-   * walls:    [{ square, left, yours }]
+   * things:   [{ kind: 'wall' ou 'portal', square, left, yours }]
    * Cada peça tem um id fixo: o elemento dela desliza até a casa nova, peças que
    * sumiram somem com fade e peças novas aparecem.
    */
-  setPosition(position, { lastMove = null, check = null, walls = [] } = {}) {
+  setPosition(position, { lastMove = null, check = null, things = [] } = {}) {
     this.state = { lastMove, check };
+    this.#release(); // a posição mudou: o que estava na mão não vale mais
     const old = new Map([...this.pieceEls.values()].map((el) => [el.dataset.id, el]));
     const next = new Map();
 
@@ -133,23 +150,24 @@ export class Board {
         el.dataset.piece = look;
         el.style.backgroundImage = `url(${pieceUrl(p.color, p.type)})`;
       }
-      el.classList.remove('dragging');
-      el.innerHTML = (p.fx ?? []).map((f) => `<span class="fx fx--${f.kind}"></span>${badge(f)}`).join('');
+      const fx = p.fx ?? [];
+      el.innerHTML = fx.length ? fx.map((f) => `<span class="fx fx--${f.kind}">${FX_ART[f.kind] ?? ''}</span>`).join('') + badges(fx) : '';
       this.#place(el, p.square);
       next.set(p.square, el);
     }
     for (const el of old.values()) vanish(el);
     this.pieceEls = next;
 
-    const oldWalls = this.wallEls;
-    this.wallEls = new Map();
-    for (const w of walls) {
-      const el = oldWalls.get(w.square) ?? this.#spawn('wall', w.square);
-      oldWalls.delete(w.square);
-      el.innerHTML = `${WALL_SVG}${badge({ kind: 'wall', ...w })}`;
-      this.wallEls.set(w.square, el);
+    const oldThings = this.thingEls;
+    this.thingEls = new Map();
+    for (const thing of things) {
+      const { kind, square } = thing, key = `${kind} ${square}`;
+      const el = oldThings.get(key) ?? this.#spawn(kind, square);
+      oldThings.delete(key);
+      el.innerHTML = (kind === 'wall' ? WALL_SVG : '<i></i>') + badges([thing]);
+      this.thingEls.set(key, el);
     }
-    for (const el of oldWalls.values()) vanish(el);
+    for (const el of oldThings.values()) vanish(el);
 
     this.clearAnnotations();
     this.clearSelection();
@@ -160,16 +178,16 @@ export class Board {
     const el = document.createElement('div');
     el.className = cls + ' spawning';
     this.#place(el, sq);
-    this.piecesEl.appendChild(el);
+    if (cls === 'portal') this.piecesEl.prepend(el); else this.piecesEl.append(el); // as peças passam por cima do portal
     setTimeout(() => el.classList.remove('spawning'), 260);
     return el;
   }
 
-  /** Faz as casas piscarem, para você ver onde o bot usou o poder. */
-  pulse(squares) {
+  /** Faz as casas piscarem, para você ver onde algo aconteceu. boom = uma explosão. */
+  pulse(squares, boom = false) {
     for (const sq of squares) {
       const el = document.createElement('div');
-      el.className = 'pulse';
+      el.className = boom ? 'pulse pulse--boom' : 'pulse';
       this.#place(el, sq);
       this.piecesEl.appendChild(el);
       setTimeout(() => el.remove(), 1900);
@@ -212,6 +230,13 @@ export class Board {
   }
 
   // ---------- marcações ----------
+  /** Modo "marcar", para quem não tem botão direito: o dedo desenha em vez de mover peças. */
+  setDrawing(on) {
+    this.drawing = on;
+    this.el.classList.toggle('drawing', on);
+    this.clearSelection();
+  }
+
   clearAnnotations() {
     this.marks.clear();
     this.arrows.clear();
@@ -254,18 +279,28 @@ export class Board {
   // ---------- entrada (mouse / toque) ----------
   #bindInput() {
     this.el.addEventListener('pointerdown', (e) => this.#down(e));
+    // no iPhone, impede que arrastar uma peça da ponta do tabuleiro vire o gesto de "voltar"
+    this.el.addEventListener('touchstart', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
     window.addEventListener('pointermove', (e) => this.#move(e));
     window.addEventListener('pointerup', (e) => this.#up(e));
+    window.addEventListener('pointercancel', (e) => { // o celular tomou o toque para si
+      if (this.drag || this.annot) this.cutAt = performance.now();
+      this.#cancel(e);
+    });
     this.el.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
+  /** Um arraste acabou de ser cortado? Então o "voltar" que chega logo depois foi sem querer. */
+  get interrupted() { return performance.now() - this.cutAt < 2500; }
+
   #down(e) {
+    if (!e.isPrimary) return; // segundo dedo na tela
+    this.#cancel(e);          // sobra de um toque que não terminou direito
     const sq = this.squareAt(e.clientX, e.clientY);
     if (!sq) return;
-    // botão direito: começa uma marcação (casa colorida ou seta)
-    if (e.button === 2) {
-      if (this.drag) return;
-      this.annot = { from: sq, color: annotColor(e) };
+    // botão direito, ou qualquer toque no modo "marcar": começa uma marcação (casa colorida ou seta)
+    if (e.button === 2 || (this.drawing && e.button === 0)) {
+      this.annot = { from: sq, color: annotColor(e), button: e.button };
       e.preventDefault();
       return;
     }
@@ -288,7 +323,7 @@ export class Board {
       this.ctl.onSelect?.(sq);
       const el = this.pieceEls.get(sq);
       if (el) {
-        this.drag = { from: sq, el, x0: e.clientX, y0: e.clientY, moving: false, wasSelected };
+        this.drag = { from: sq, el, x0: e.clientX, y0: e.clientY, moving: false, wasSelected, touch: e.pointerType === 'touch' };
       }
       e.preventDefault();
     } else {
@@ -297,21 +332,29 @@ export class Board {
   }
 
   #move(e) {
-    if (this.annot) return; // a seta só aparece quando o botão direito é solto
-    const d = this.drag;
-    if (!d) return;
-    if (!d.moving && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 4) return;
+    const d = this.drag; // marcando, não há peça na mão: a seta só aparece ao soltar
+    if (!d || !e.isPrimary) return;
+    // o dedo treme mais do que o mouse: exige um pouco mais de movimento para virar arraste
+    if (!d.moving && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < (d.touch ? 8 : 4)) return;
     d.moving = true;
     const b = this.el.getBoundingClientRect();
     const size = b.width / 8;
+    const over = this.squareAt(e.clientX, e.clientY), ok = this.targets.some((t) => t.to === over);
+    // no toque a peça fica maior e acima do dedo, que senão a esconderia
+    const lift = d.touch ? size * 0.9 : 0;
     d.el.classList.add('dragging');
-    d.el.style.transform = `translate(${e.clientX - b.left - size / 2}px, ${e.clientY - b.top - size / 2}px) scale(1.08)`;
-    const over = this.squareAt(e.clientX, e.clientY);
-    for (const [sq, el] of this.sqEls) el.classList.toggle('drop-over', sq === over && this.targets.some((t) => t.to === sq));
+    d.el.style.transform = `translate(${e.clientX - b.left - size / 2}px, ${e.clientY - b.top - size / 2 - lift}px) scale(${d.touch ? 1.6 : 1.08})`;
+    for (const [sq, el] of this.sqEls) el.classList.toggle('drop-over', ok && sq === over);
+    if (!d.touch) return;
+    if (!over) { this.fingerEl.remove(); return; }
+    this.#place(this.fingerEl, over);
+    this.fingerEl.classList.toggle('is-ok', ok);
+    if (!this.fingerEl.isConnected) this.piecesEl.prepend(this.fingerEl);
   }
 
   #up(e) {
-    if (this.annot && e.button === 2) {
+    if (!e.isPrimary) return;
+    if (this.annot?.button === e.button) {
       const a = this.annot;
       this.annot = null;
       const to = this.squareAt(e.clientX, e.clientY);
@@ -324,20 +367,34 @@ export class Board {
     }
     const d = this.drag;
     if (!d) return;
-    this.drag = null;
     if (!d.moving) {
       // clique simples: clicar de novo na mesma peça desmarca
+      this.drag = null;
       if (d.wasSelected) this.clearSelection();
       return;
     }
     const to = this.squareAt(e.clientX, e.clientY);
-    d.el.classList.remove('dragging');
-    if (to && to !== d.from && this.targets.some((t) => t.to === to)) {
-      this.clearSelection();
-      this.ctl.onMove(d.from, to);
-    } else {
-      this.#place(d.el, d.from); // volta para a casa
-      this.#paintMarks();
-    }
+    if (!to || to === d.from || !this.targets.some((t) => t.to === to)) { this.#cancel(e); return; }
+    this.#release();
+    this.clearSelection();
+    this.ctl.onMove(d.from, to);
+  }
+
+  /** Larga a peça que está na mão. */
+  #release() {
+    this.drag?.el.classList.remove('dragging');
+    this.drag = null;
+    this.fingerEl.remove();
+  }
+
+  /** Desiste do gesto: a peça volta para a casa dela e a marcação não sai. */
+  #cancel(e) {
+    if (!e.isPrimary) return;
+    this.annot = null;
+    const d = this.drag;
+    if (!d) return;
+    this.#release();
+    this.#place(d.el, d.from);
+    this.#paintMarks();
   }
 }

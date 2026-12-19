@@ -1,6 +1,7 @@
 // Abra http://localhost:8777/testes/index.html com o jogo rodando para conferir as regras.
+// Para rodar só alguns: ?so=Portal|Bomba (pedaços do nome, separados por |)
 import {
-  fromFen, newGame, legalMoves, play, endTurn, sqIdx, sqName, toUci, toSan, toFen, inCheck, isAttacked, kingSq, gameResult, engineView, other,
+  fromFen, newGame, legalMoves, play, endTurn, sqIdx, sqName, toUci, toSan, toFen, inCheck, isAttacked, kingSq, gameResult, engineView, isPlain, hideSecrets, other, relRank, NO_EFFECTS,
 } from '../js/rules.js';
 import { powerActions, powerStatus } from '../js/power-rules.js';
 import { POWERS, MAX_POINTS, totalCost } from '../js/powers.js';
@@ -8,9 +9,11 @@ import { Engine, EnginePool } from '../js/engine.js';
 import { Brain } from '../js/brain.js';
 import { pickBotKit, holdValue } from '../js/power-values.js';
 import { LEVELS } from '../js/levels.js';
+import { Board } from '../js/board.js';
 
-const results = [];
+const results = [], only = new URLSearchParams(location.search).get('so');
 const test = async (name, fn) => {
+  if (only && !new RegExp(only, 'i').test(name)) return;
   try { await fn(); results.push({ name, ok: true }); } catch (e) { results.push({ name, ok: false, err: e.message }); }
 };
 const eq = (a, b, msg = '') => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${msg} esperado ${JSON.stringify(b)}, veio ${JSON.stringify(a)}`); };
@@ -162,6 +165,177 @@ await test('Congelar: não se move, continua atacando, não causa falta de lance
   }
 });
 
+// ---------- poderes da parte 2 ----------
+/** Joga vários lances seguidos. */
+const run = (st, ...list) => list.reduce(mv, st);
+const on = (st, sq) => st.board[sqIdx(sq)];
+
+await test('Trote: 1 casa reto, sem capturar', () => {
+  eq(paths(at('4k3/8/8/8/1p6/1N6/8/4K3 w - - 0 1'), 'trote'), ['b3-a3', 'b3-b2', 'b3-c3']);
+  eq(paths(at('4k3/8/4N3/8/8/8/8/4K3 w - - 0 1'), 'trote'), ['e6-e5', 'e6-e7'], 'em d6 e f6 daria xeque:');
+});
+await test('Rastro: move, pode capturar e deixa uma muralha por 1 turno do adversário', () => {
+  const s = at('4k3/8/8/8/p7/8/8/R3K3 w - - 0 1');
+  eq(paths(s, 'rastro'), ['a1-a2', 'a1-a3', 'a1-a4', 'a1-b1', 'a1-c1', 'a1-d1']);
+  const t = use(s, 'rastro', 'a1-a4'); eq([t.captured.b, t.walls.map((w) => sqName(w.sq)), t.turn], [['p'], ['a1'], 'b']);
+  eq(mv(t, 'e8e7').walls, []);
+  eq(paths(at('4k3/8/8/8/8/8/8/R3K3 w - - 0 1'), 'rastro').includes('a1-a8'), false, 'daria xeque:');
+  eq(paths(at('4k3/5R2/8/8/8/8/8/4K3 w - - 0 1'), 'rastro'), [], 'muralha ao lado do rei inimigo:');
+});
+await test('Lança: 2 casas na diagonal, com o meio vazio', () => {
+  const s = at('4k3/8/1r3n2/2p5/3P4/8/8/4K3 w - - 0 1'); eq(paths(s, 'lanca'), ['d4-f6'], 'c5 está ocupada:');
+  const t = use(s, 'lanca', 'd4-f6'); eq([on(t, 'f6').type, on(t, 'd4'), t.captured.b], ['p', null, ['n']]);
+  eq(paths(at('4k3/8/5q2/8/3P4/8/8/4K3 w - - 0 1'), 'lanca'), [], 'dama:');
+  eq(paths(at('1k3n2/8/3P4/8/8/8/8/4K3 w - - 0 1'), 'lanca'), [], 'última fileira:');
+  eq(paths(at('4k3/8/8/4p3/8/6N1/8/4K3 b - - 0 1'), 'lanca'), ['e5-g3'], 'pretas:');
+  let w = at('4k3/8/5n2/8/3P4/8/8/4K3 w - - 0 1'); w = { ...w, walls: [{ sq: sqIdx('e5'), until: 9 }] }; eq(paths(w, 'lanca'), [], 'muralha no meio:');
+});
+await test('Bomba-Relógio: explode no fim do 3º turno do adversário', () => {
+  let s = use(at('4k3/p7/8/8/8/8/P7/4K3 w - - 0 1'), 'bomba', 'a7');
+  s = run(s, 'e8d8', 'e1d1', 'd8e8', 'd1e1'); yes(on(s, 'a7')?.bomb, 'cedo demais');
+  const saved = mv(use(s, 'trincheira', 'a7'), 'e8d8'); eq([!!on(saved, 'a7'), on(saved, 'a7').bomb, saved.events[0].safe], [true, undefined, true], 'a Trincheira salva:');
+  s = mv(s, 'e8d8'); eq([on(s, 'a7'), s.captured.b, s.events[0].power, s.half], [null, ['p'], 'bomba', 0]);
+  const p = mv(use(at('4k3/8/8/8/8/8/p7/6K1 w - - 0 1'), 'bomba', 'a2'), 'a2a1q'); eq(on(p, 'a1').bomb, undefined, 'promovido, a bomba some:');
+});
+await test('Bomba-Relógio: a explosão pode abrir um xeque, respondido no turno de quem sofreu', () => {
+  let s = use(at('4k2r/4p3/8/8/8/8/8/4R1K1 w - - 0 1'), 'bomba', 'e7');
+  s = run(s, 'h8h7', 'g1g2', 'h7h8', 'g2g1', 'h8h7');
+  eq([s.turn, inCheck(s, 'b'), gameResult(s), ucis(s).some((u) => u.endsWith('e8'))], ['w', true, null, false], 'ninguém captura o rei:');
+  eq(engineView(s).fen, null, 'o Stockfish não aceita esta posição:'); eq(engineView(s).odd.length, legalMoves(s).length);
+  const b = mv(s, 'g1g2'); yes(ucis(b).every((u) => u.startsWith('e8') || u === 'h7e7'), `precisa sair do xeque: ${ucis(b)}`);
+});
+await test('Proibição: nenhum poder no próximo turno do adversário', () => {
+  let s = at('4k3/p7/8/8/8/8/P7/4K3 w - - 0 1'); eq(paths(s, 'proibicao'), ['']);
+  s = use(s, 'proibicao', ''); eq([s.turn, powerStatus(s, 'w', 'passo').ok], ['w', false], 'livre, e um poder por turno:');
+  s = mv(s, 'e1d1'); eq([powerStatus(s, 'b', 'passo').ok, powerStatus(s, 'b', 'trincheira').ok], [false, false]);
+  s = run(s, 'e8d8', 'd1e1'); eq(powerStatus(s, 'b', 'passo').ok, true, 'só dura um turno:');
+  const alone = { ...s, turn: 'w', powers: { ...s.powers, b: [] } }; eq(paths(alone, 'proibicao'), [], 'sem poderes para proibir:');
+});
+await test('Marca do Caçador: sem Escudo nem Trincheira por 3 turnos', () => {
+  let s = mv(use(at('4k3/p7/8/3r4/8/8/P7/4K3 w - - 0 1'), 'marca', 'd5'), 'e1f1');
+  for (const [a, b] of [['e8e7', 'f1e1'], ['e7e8', 'e1f1'], ['e8e7', 'f1e1']]) { eq(paths(s, 'escudo'), ['a7'], 'marcada:'); s = run(s, a, b); }
+  eq(paths(s, 'escudo'), ['a7', 'd5'], 'livre de novo:');
+  eq(paths(mv(use(at('4k3/p7/8/8/8/8/P7/4K3 w - - 0 1'), 'marca', 'a7'), 'e1f1'), 'trincheira'), []);
+  const none = { ...at('4k3/p7/8/8/8/8/P7/4K3 w - - 0 1'), powers: { w: [{ id: 'marca', used: false }], b: [{ id: 'passo', used: false }] } };
+  eq(powerStatus(none, 'w', 'marca').ok, false, 'sem utilidade, fica apagada:');
+});
+await test('Vingança: quem captura a peça marcada fica congelado no turno seguinte', () => {
+  const s = use(at('3r3k/8/8/8/3N4/8/8/K7 w - - 0 1'), 'vinganca', 'd4');
+  eq([s.turn, s.vengeances.length], ['w', 1]);
+  let t = run(s, 'a1b1', 'd8d4'); eq([t.vengeances, t.events[0].power, t.events[0].id === on(t, 'd4').id], [[], 'vinganca', true]);
+  t = mv(t, 'b1c1'); eq(ucis(t).some((u) => u.startsWith('d4')), false, 'congelada:');
+  t = run(t, 'h8g8', 'c1b1'); eq(ucis(t).includes('d4d1'), true, 'solta:');
+  const late = run(s, 'a1b1', 'h8g8', 'b1a1', 'g8h8'); eq(late.vengeances, [], 'prazo de 2 turnos:');
+  const byPawn = run(use(at('7k/8/4p3/3N4/8/8/8/K7 w - - 0 1'), 'vinganca', 'd5'), 'a1b1', 'e6d5', 'b1a1'); eq(ucis(byPawn).includes('d5d4'), false, 'peão:');
+});
+await test('Vingança: o rei não congela, e poder sem peça que captura não conta', () => {
+  let t = run(use(at('8/8/8/3k4/3N4/8/8/K7 w - - 0 1'), 'vinganca', 'd4'), 'a1b1', 'd5d4', 'b1a1'); yes(ucis(t).length > 0 && !on(t, 'd4').frozen, 'o rei não pode ser afetado');
+  t = mv(use(at('7k/8/2p1p3/3N4/8/8/8/K7 w - - 0 1'), 'vinganca', 'd5'), 'a1b1'); t = use(t, 'cerco', 'd5');
+  eq([t.captured.w, t.events, t.board.some((p) => p?.frozen)], [['n'], [], false], 'Cerco:');
+  // o cavalo que bateu e voltou é quem congela
+  t = mv(use(at('7k/8/2n5/8/3N4/8/8/K7 w - - 0 1'), 'vinganca', 'd4'), 'a1b1'); t = use(t, 'bateevolta', 'c6-d4'); eq([!!on(t, 'c6').frozen, on(t, 'd4')], [true, null], 'Bate e Volta:');
+});
+await test('Vingança: o gelo derrete se deixaria alguém sem lances', () => {
+  let t = use(at('7k/5K1p/7P/N7/8/8/1P6/r7 w - - 0 1'), 'vinganca', 'a5');
+  t = run(t, 'b2b3', 'a1a5', 'b3b4'); yes(on(t, 'a5').frozen, 'a torre deveria estar congelada');
+  eq([gameResult(t), ucis(t).includes('a5a1')], [null, true]);
+});
+await test('Portal: só para o dono, só parado nele, 4 turnos', () => {
+  const s = at('4k3/7p/8/8/8/8/P6R/4K3 w - - 0 1');
+  eq(paths(s, 'portal').length, 59 * 58, 'qualquer par de casas vazias:');
+  let t = run(use(s, 'portal', 'h3-c8'), 'e8f7'); eq(ucis(t).includes('h2c8'), false, 'fora do portal:');
+  t = run(t, 'h2h3', 'f7e7'); eq(ucis(t).includes('h3c8'), true);
+  const jump = mv(t, 'h3c8'); eq([on(jump, 'c8').type, on(jump, 'h3')], ['r', null]); eq(toSan(t, legalMoves(t).find((m) => m.portal)), 'Rh3→c8');
+  t = run(t, 'e1e2', 'e7e6', 'e2e1', 'e6e7'); eq([t.portals, ucis(t).includes('h3c8')], [[], false], 'acabou:');
+});
+await test('Portal: pode dar xeque, não serve ao rei, e peão não vai à ponta', () => {
+  let t = run(use(at('k7/p7/8/8/8/8/R7/4K3 w - - 0 1'), 'portal', 'b2-h8'), 'a7a6', 'a2b2', 'a6a5');
+  eq(toSan(t, legalMoves(t).find((m) => m.portal)), 'Rb2→h8+', 'lance normal, pode dar xeque:');
+  t = run(use(at('7k/8/8/8/8/8/P7/4K3 w - - 0 1'), 'portal', 'a3-c8'), 'h8h7', 'a2a3', 'h7h8'); eq(ucis(t).includes('a3c8'), false, 'peão:');
+  t = run(use(at('7k/8/8/8/8/8/P7/4K3 w - - 0 1'), 'portal', 'a3-c6'), 'h8h7', 'a2a3', 'h7h8'); eq(ucis(t).includes('a3c6'), true, 'peão no meio do tabuleiro:');
+  t = run(use(at('7k/8/8/8/8/8/P7/4K3 w - - 0 1'), 'portal', 'e2-c6'), 'h8h7', 'e1e2', 'h7h8'); eq(ucis(t).includes('e2c6'), false, 'rei:');
+  t = run(use(at('7k/8/8/8/8/8/P7/4K3 w - - 0 1'), 'portal', 'a3-a4'), 'h8h7', 'a2a3', 'h7h8'); eq(ucis(t).filter((u) => u === 'a3a4').length, 1, 'sem lance repetido:');
+});
+await test('Bate e Volta: captura e volta', () => {
+  const s = at('7k/8/8/3q4/8/2N5/8/K7 w - - 0 1'); eq(paths(s, 'bateevolta'), ['c3-d5'], 'até a dama:');
+  const t = use(s, 'bateevolta', 'c3-d5'); eq([on(t, 'c3').type, on(t, 'd5'), t.captured.b, t.turn], ['n', null, ['q'], 'b']);
+  eq(paths(at('3k4/8/8/3p4/8/2N5/8/K2R4 w - - 0 1'), 'bateevolta'), [], 'abriria um xeque:');
+});
+await test('Cerco: encostada em 2 peças, sem contar o rei', () => {
+  eq(paths(at('7k/8/8/3n4/2P1P3/8/8/K7 w - - 0 1'), 'cerco'), ['d5']);
+  eq(paths(at('7k/8/8/3n4/2PK4/8/8/8 w - - 0 1'), 'cerco'), [], 'o rei não conta:');
+  eq(paths(at('7k/8/8/3q4/2P1P3/8/8/K7 w - - 0 1'), 'cerco'), [], 'dama:');
+  eq(paths(at('3k4/8/8/3n4/2P1P3/8/8/K2R4 w - - 0 1'), 'cerco'), [], 'abriria um xeque:');
+  let s = at('7k/8/8/3p4/2P1P3/8/8/K7 b - - 0 1'); s = mv(use(s, 'trincheira', 'd5'), 'h8g8'); eq(paths(s, 'cerco'), [], 'imune:');
+});
+await test('Veterano: captura reto para a frente, menos o rei, até ser promovido', () => {
+  let s = at('7k/8/8/4p3/4P3/8/8/K7 w - - 0 1'); eq(ucis(s).includes('e4e5'), false);
+  s = mv(use(s, 'veterano', 'e4'), 'h8g8'); eq([ucis(s).includes('e4e5'), toSan(s, legalMoves(s).find((m) => toUci(m) === 'e4e5'))], [true, 'exe5']);
+  eq(mv(s, 'e4e5').captured.b, ['p']);
+  let k = at('8/8/8/4k3/4P3/8/8/K7 w - - 0 1'); k = { ...k, board: k.board.map((p) => (p?.type === 'p' ? { ...p, veteran: true } : p)) };
+  eq([ucis(k).includes('e4e5'), inCheck(k, 'b')], [false, false], 'rei à frente:');
+  let q = at('4n2k/4P3/8/8/8/8/8/K7 w - - 0 1'); q = { ...q, board: q.board.map((p) => (p?.type === 'p' ? { ...p, veteran: true } : p)) };
+  eq(ucis(q).filter((u) => u.startsWith('e7')).sort(), ['e7e8b', 'e7e8n', 'e7e8q', 'e7e8r'], 'captura e promove:'); eq(on(mv(q, 'e7e8q'), 'e8').veteran, undefined);
+});
+await test('Troca Inimiga', () => {
+  const s = at('7k/8/8/2pn4/8/8/8/K7 w - - 0 1'); eq(paths(s, 'trocainimiga'), ['c5-d5', 'd5-c5']);
+  const t = use(s, 'trocainimiga', 'c5-d5'); eq([on(t, 'c5').type, on(t, 'd5').type, on(t, 'd5').hasMoved], ['n', 'p', true]);
+  eq(paths(at('1n5k/p7/8/8/8/8/8/K7 w - - 0 1'), 'trocainimiga'), [], 'peão na 1ª fileira do dono:');
+  eq(paths(at('7k/8/8/2qn4/8/8/8/K7 w - - 0 1'), 'trocainimiga'), [], 'dama:');
+});
+await test('Guarda-Costas: o peão cai no lugar da peça, que vai para a casa dele', () => {
+  const s = at('3r3k/8/8/8/8/3R4/4P3/K7 w - - 0 1'); eq(paths(s, 'guardacostas'), ['d3-e2']);
+  const t = mv(use(s, 'guardacostas', 'd3-e2'), 'a1b1');
+  const c = mv(t, 'd8d3'); eq([on(c, 'd3').color, on(c, 'e2').type, c.captured.w, c.events[0].power], ['b', 'r', ['p'], 'guardacostas']);
+  eq(mv(mv(t, 'h8g8'), 'b1a1').guards, [], 'só um turno:');
+  // o lance feito logo depois pode desfazer a proteção
+  const far = mv(use(s, 'guardacostas', 'd3-e2'), 'd3d7'); eq(far.guards, [], 'separados, acaba:');
+  const near = mv(use(s, 'guardacostas', 'd3-e2'), 'd3d2'); eq(near.guards.length, 1, 'ainda encostados:');
+  eq(on(mv(near, 'd8d2'), 'e2').type, 'r');
+});
+await test('Guarda-Costas: contra poderes, en passant e Vingança', () => {
+  let s = mv(use(at('7k/8/8/3n4/8/2R5/2P5/K7 w - - 0 1'), 'guardacostas', 'c3-c2'), 'a1b1'); s = use(s, 'bateevolta', 'd5-c3');
+  eq([on(s, 'c3'), on(s, 'c2').type, on(s, 'd5').type, s.captured.w], [null, 'r', 'n', ['p']], 'Bate e Volta:');
+  s = mv(use(at('7k/8/8/8/2p5/4P3/3P4/K7 w - - 0 1'), 'guardacostas', 'd2-e3'), 'd2d4');
+  const ep = mv(s, 'c4d3'); eq([on(ep, 'd3').color, on(ep, 'd4'), on(ep, 'e3').type, ep.captured.w], ['b', null, 'p', ['p']], 'en passant:');
+  // se a peça salva fosse a marcada, nada; se o peão que caiu era o marcado, a Vingança age
+  let v = at('3r3k/8/8/8/8/3R4/4P3/K7 w - - 0 1'); const mark = (sq) => ({ ...v, vengeances: [{ color: 'w', piece: on(v, sq).id, until: 9 }] });
+  eq(on(run(use(mark('d3'), 'guardacostas', 'd3-e2'), 'a1b1', 'd8d3'), 'd3').frozen, undefined); yes(on(run(use(mark('e2'), 'guardacostas', 'd3-e2'), 'a1b1', 'd8d3'), 'd3').frozen, 'o peão marcado caiu');
+});
+await test('Coroação Temporária: anda como dama neste turno, sem dar xeque com isso', () => {
+  const s = at('7k/8/8/3p4/8/8/8/K4B2 w - - 0 1'); eq(paths(s, 'coroacao'), ['f1']);
+  const t = use(s, 'coroacao', 'f1'); eq(['f1f7', 'f1b1', 'f1b5'].map((u) => ucis(t).includes(u)), [true, true, true]);
+  eq([ucis(t).includes('f1f6'), ucis(t).includes('f1f8')], [false, true], 'em f6 o bispo daria xeque, em f8 não:'); eq(on(mv(t, 'f1f7'), 'f7').crown, undefined, 'acaba no fim do turno:');
+  const r = use(at('6k1/8/8/8/8/3n4/8/K4R2 w - - 0 1'), 'coroacao', 'f1'); eq([ucis(r).includes('f1d3'), ucis(r).includes('f1g1')], [true, true], 'captura na diagonal, e o xeque normal de torre vale:');
+  eq(toSan(r, legalMoves(r).find((m) => toUci(m) === 'f1d3')), 'Rf1xd3');
+  eq(paths(at('7k/8/8/8/8/8/PP6/RK6 w - - 0 1'), 'coroacao'), [], 'sem nenhum lance de dama:');
+});
+await test('Divisão: peão novo ao lado ou atrás, só com menos de 8', () => {
+  eq(paths(at('7k/8/8/8/3P4/8/8/K7 w - - 0 1'), 'divisao'), ['d4-c3', 'd4-c4', 'd4-d3', 'd4-e3', 'd4-e4']);
+  eq(paths(at('7k/8/8/8/8/8/P7/K7 w - - 0 1'), 'divisao'), ['a2-b2'], 'nunca na 1ª fileira:');
+  eq(paths(at('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'), 'divisao'), [], '8 peões:');
+  const s = at('7k/8/8/8/8/8/P7/K7 w - - 0 1'); s.captured.w = ['p']; const t = use(s, 'divisao', 'a2-b2');
+  eq([t.captured.w, ucis(mv(t, 'h8g8')).includes('b2b4'), on(t, 'b2').id], [['p'], false, s.nextId], 'sem avanço duplo, e a contagem não muda:');
+  eq(paths(at('7k/5P2/8/8/8/8/8/K7 w - - 0 1'), 'divisao').includes('f7-g7'), false, 'em g7 daria xeque:');
+});
+await test('Troca Real: peão e dama trocam, e o peão pode parar na 1ª fileira', () => {
+  const s = at('7k/8/8/8/2P5/8/8/K2Q4 w - - 0 1'); eq(paths(s, 'trocareal'), ['c4-d1']);
+  let t = use(s, 'trocareal', 'c4-d1'); eq([on(t, 'd1').type, on(t, 'c4').type, on(t, 'd1').hasMoved], ['p', 'q', true]);
+  t = mv(t, 'h8h7'); eq([ucis(t).includes('d1d2'), ucis(t).includes('d1d3')], [true, false], 'anda 1 casa, sem avanço duplo:');
+  eq([paths(t, 'passo').some((p) => p.startsWith('d1')), engineView(t).fen.includes('P'), legalMoves(t).length - engineView(t).moves.length], [false, false, 1], 'o Stockfish vê sem ele:');
+  eq(paths(at('3Q3k/2P5/8/8/8/8/8/K7 b - - 0 1'), 'trocareal'), []); eq(paths(at('3Q4/2P5/7k/8/8/8/8/K7 w - - 0 1'), 'trocareal'), [], 'última fileira:');
+  eq(paths(at('7k/8/8/7P/8/8/8/K2Q4 w - - 0 1'), 'trocareal'), [], 'a dama daria xeque:');
+});
+await test('o que o Stockfish não entende sozinho fica separado para ser testado um a um', () => {
+  const odd = (st) => engineView(st).odd.map(toUci).sort();
+  const g = mv(use(at('3r3k/8/8/8/8/3R4/4P3/K7 w - - 0 1'), 'guardacostas', 'd3-e2'), 'a1b1'); eq(odd(g), ['d8d3'], 'Guarda-Costas:');
+  const v = mv(use(at('7k/8/8/4p3/4P3/8/8/K7 w - - 0 1'), 'veterano', 'e4'), 'h8g8'); eq([odd(v), isPlain(v)], [['e4e5'], false], 'Veterano:');
+  const b = use(at('7k/p7/1P6/8/8/8/8/K7 w - - 0 1'), 'bomba', 'a7'); eq([odd(b), engineView(b).fen.includes('p')], [['a7a5', 'a7a6', 'a7b6'], false], 'peão com bomba já conta como perdido:');
+  yes(engineView(use(at('7k/8/8/8/8/p7/8/K7 w - - 0 1'), 'bomba', 'a3')).fen.includes('p'), 'este ainda chega à promoção a tempo');
+  let t = run(use(at('7k/p7/8/8/8/8/P7/K7 w - - 0 1'), 'bomba', 'a7'), 'h8g8', 'a1b1', 'g8h8', 'b1a1'); t = use(t, 'trincheira', 'a7'); yes(engineView(t).fen.includes('p'), 'na última hora, a Trincheira salva');
+  eq(isPlain(newGame()), true);
+});
+
 await test("Stockfish aceita o exército 'impossível' da Metamorfose e enxerga a muralha", () => {
   const m = fromFen("r2qk1nr/ppp2p1p/n1n4b/1P1pp1p1/6P1/4PQ2/PBPP1P1P/RN2KBNR w KQkq - 0 8");
   yes(engineView(m).fen && engineView(m).fen !== toFen(m), "deveria traduzir a posição");
@@ -184,8 +358,8 @@ const pool = new EnginePool(4), brain = new Brain(pool);
 const MIND = { ...LEVELS.find((l) => l.id === 'mestre').mind, time: 60000, strict: true }; // a configuração real, sem pressa
 /** Posição com poderes só de alguns: kit = { w: [...], b: [...] }. */
 const duel = (fen, kit) => { const s = fromFen(fen, { w: [], b: [], ...kit }); s.turnsDone = { w: 9, b: 9 }; return s; };
-const decide = async (st, extra = {}) => {
-  const base = (await pool.analyse(toFen(st), 'depth 12', [])).move;
+const decide = async (st, extra = {}, lance = null) => { // lance: o que o Stockfish do nível jogaria
+  const view = engineView(st), base = lance ?? (await pool.analyse(view.fen, 'depth 12', view.moves)).move;
   const p = await brain.think(st, { mind: { ...MIND, ...extra }, base: Promise.resolve(base) });
   return { base, uci: p.uci, power: p.power && `${p.power.id} ${p.power.path.map((x) => (typeof x === 'number' ? sqName(x) : x)).join('-')}`, gain: p.gain };
 };
@@ -222,6 +396,59 @@ await test('bot: não gasta poder quando um lance normal resolve igual', async (
   const s = duel('r5k1/p1p2ppp/2p2n2/3pq3/8/3bBP2/PPP3PP/R2KR3 b - - 0 16', { b: ['muralha'] });
   eq((await decide(s)).power, null);
 });
+await test('bot: acha a jogada forte de cada poder novo (posições das partidas de treino)', async () => {
+  for (const [power, uci, fen] of [
+    ['lanca b4-d6', null, 'rnbqk2r/1pp2p1p/3b1n2/p2pp1N1/1P6/N1P5/P2PPPPP/R1BQKB1R w KQkq a6 0 7'],
+    ['cerco d3', null, '3b4/p2k1p1p/4r3/8/3p4/1P1BnPPP/1P1B1K2/7R b - - 16 42'],
+    ['coroacao c4', 'c4c7', 'rn2k2r/1bq2pbp/1p1np1p1/1P6/2B1P3/2PP4/1P2QPPP/1RB1K1NR w Kkq - 1 17'],
+    ['bateevolta e4-d2', null, '2bqr1k1/6pp/r2p4/1ppP4/p3nQ2/3N1pP1/PP1N1P1P/R2K1B1R b - - 1 22'],
+    ['trocareal f7-a2', null, '3knQ2/5pp1/4p1b1/2N5/p2P1P2/6P1/q5BK/8 b - - 1 40'],
+    ['divisao f7-g7', null, '1R6/5P2/8/3K4/k7/b7/5r2/8 w - - 5 60'],
+    ['bomba f5', null, '1r2kbr1/p3n2p/2p3p1/4pp2/2P1p3/1NN1P2P/PP6/R1B1K2B w Q - 2 21'],
+    ['guardacostas e4-f4', 'e4g3', '2bq1rk1/2p3pp/r2p4/1p1P4/p3np2/3N2P1/PP2QPBP/RN2K2R b KQ - 1 17'],
+    ['trocainimiga a4-a5', null, 'r2q1rk1/1p2b1n1/p2pppp1/P1p4p/R1P3nP/1P1PPNP1/1BQ1KPB1/7R b - - 6 22'],
+    ['veterano e5', null, 'r1b1kb1r/3q2pp/p3p3/1p1pPp2/1P1B4/P1Q2N1P/5PP1/R4RK1 w kq - 0 21'],
+    ['trote e4-d4', null, '2bq1rk1/2p3pp/r2p4/1p1P4/p3np2/3N2P1/PP2QPBP/RN2K2R b KQ - 1 17'],
+    ['rastro d1-d7', null, '6k1/3q1ppp/8/8/8/8/5PPP/r2R2K1 w - - 0 20'],
+    ['vinganca e6', 'e6e5', '8/3K4/4RP2/4r3/8/1k6/1b6/8 w - - 10 60'],
+  ]) {
+    const d = await decide(duel(fen, { [fen.split(' ')[1]]: [power.split(' ')[0]] }));
+    eq([d.power, d.uci], [power, uci]);
+  }
+});
+await test('bot: usa a Proibição para capturar sem medo do seu Cavalo Camelo', async () => {
+  const d = await decide(duel('6k1/5p2/2n3pp/4p3/4P3/1r4P1/5P1P/3Q2K1 w - - 0 30', { w: ['proibicao'], b: ['camelo'] }));
+  eq([d.power, d.uci], ['proibicao ', 'd1b3']);
+});
+await test('bot: não corre atrás do peão que escapa da bomba', async () => {
+  // o peão de g7 é promovido no próximo lance: a bomba não chegaria a tempo
+  const d = await decide(duel('8/6P1/8/8/2k5/8/K7/7r b - - 0 40', { b: ['bomba'] })); eq(d.power, null);
+});
+/** Posição com um ajuste nos efeitos: change(estado, peça na casa). */
+const tweak = (fen, change) => { const s = duel(fen, {}); change(s, (sq) => s.board[sqIdx(sq)]); return s; };
+await test('bot: enxerga o pulo pelo seu portal', async () => {
+  const fen = '6rk/6pp/p7/8/8/N7/5PPP/6K1 b - - 0 30'; // saindo do portal em f7, o cavalo de a3 dá mate
+  const s = tweak(fen, (st) => { st.portals = [{ color: 'w', squares: [sqIdx('a3'), sqIdx('f7')], until: st.turnNo + 5 }]; });
+  const mated = (uci) => { const n = mv(s, uci); return legalMoves(n).some((m) => gameResult(play(n, m)) === 'checkmate'); };
+  yes(mated('a6a5'), 'a ameaça deveria existir'); const { uci } = await decide(s, {}, 'a6a5'); yes(!mated(uci), `jogou ${uci} e leva mate`);
+});
+await test('bot: sabe que a peça com Guarda-Costas não é de graça', async () => {
+  const fen = '3r2k1/5ppp/8/8/8/3Q4/4PPPP/6K1 b - - 0 30'; eq((await decide(duel(fen, {}))).uci, 'd8d3', 'sem proteção, captura a dama:');
+  yes((await decide(tweak(fen, (st, p) => { st.guards = [{ piece: p('d3').id, pawn: p('e2').id, until: st.turnNo }]; }))).uci !== 'd8d3', 'levaria só o peão e perderia a torre');
+});
+await test('bot: tira a peça da frente do seu veterano', async () => {
+  const s = tweak('3r2k1/5ppp/3p4/4n3/4P3/8/3R1PPP/6K1 b - - 0 30', (st, p) => { p('e4').veteran = true; });
+  const { uci } = await decide(s, {}, 'g8f8'); yes(uci.startsWith('e5'), `jogou ${uci}`);
+});
+await test('bot: desconfia da sua Vingança, mas não sabe em que peça ela está', async () => {
+  const fen = '6k1/5pp1/1q5p/8/8/8/1P3PPP/R5K1 b - - 0 30'; // presa em b2, a dama seria perdida para Ra1-b1
+  eq((await decide(duel(fen, {}), {}, 'b6b2')).uci, 'b6b2', 'sem Vingança, captura:');
+  for (const sq of ['b2', 'a1']) { // a decisão é a mesma, esteja ela na peça que for
+    const s = tweak(fen, (st, p) => { st.vengeances = [{ color: 'w', piece: p(sq).id, until: st.turnNo + 2 }]; });
+    eq([hideSecrets(s, 'b').vengeances[0].piece, hideSecrets(s, 'w').vengeances[0].piece], [null, s.vengeances[0].piece]);
+    yes((await decide(hideSecrets(s, 'b'), {}, 'b6b2')).uci !== 'b6b2', sq);
+  }
+});
 await test('preço dos poderes: cai com o tempo e quando a partida está decidida', () => {
   yes(holdValue('congelar', 6) > holdValue('congelar', 30), 'tempo'); yes(holdValue('escudo', 10, 0) > holdValue('escudo', 10, -900), 'decidida');
   for (const p of POWERS) for (const t of [5, 6, 7, 11, 12, 30, 45, 90]) yes(holdValue(p.id, t) >= 0 && holdValue(p.id, t) < 400, `${p.id} ${t}`);
@@ -231,10 +458,85 @@ await test('poderes do bot: sempre 3, diferentes dos seus, até 8 pontos', () =>
     for (let i = 0; i < 40; i++) {
       const kit = pickBotKit(taken, level);
       eq([new Set(kit).size, kit.some((id) => taken.includes(id)), totalCost(kit) <= MAX_POINTS], [3, false, true], `${level.id} ${kit}`);
+      yes(!kit.includes('portal') && (!kit.includes('marca') || taken.includes('escudo') || taken.includes('trincheira')), `sem utilidade para o bot: ${kit}`);
     }
   }
 });
 pool.close();
+
+// ---------- celular ----------
+await test('partida salva: fechar a página e voltar não muda nada', () => {
+  const s = at('r3k2r/pppq1ppp/2npbn2/4p3/2B1P3/2NPBN2/PPPQ1PPP/R3K2R w KQkq - 0 8');
+  for (const id of ALL) for (const { state } of powerActions(s, id).slice(0, 3)) {
+    const back = JSON.parse(JSON.stringify(state));
+    eq(ucis(back), ucis(state), id);
+    for (const x of ALL) eq(paths(back, x), paths(state, x), `${id} e depois ${x}`);
+  }
+});
+
+await test('partida salva antes dos poderes novos continua abrindo', () => {
+  const old = JSON.parse(JSON.stringify(at('4k3/p7/8/8/8/8/P7/4K3 w - - 0 1')));
+  for (const k of ['portals', 'guards', 'vengeances', 'bans', 'events']) delete old[k];
+  const s = mv({ ...NO_EFFECTS, ...old }, 'a2a3'); eq([s.turn, powerStatus(s, 'b', 'portal').ok, gameResult(s)], ['b', true, null]);
+});
+
+/** Um tabuleiro de 400 px só com um peão em e2, que pode ir a e3 ou e4. Dedos são simulados. */
+const touchTest = (name, fn) => test(`toque: ${name}`, () => {
+  const el = document.createElement('div');
+  el.style.cssText = 'position:fixed;left:0;top:0;width:400px;height:400px;visibility:hidden';
+  el.innerHTML = '<div id="squares"></div><div id="pieces"></div><svg id="arrows"></svg>';
+  document.body.append(el);
+  const moves = [];
+  const board = new Board(el, {
+    canInteract: () => true, isOwnPiece: (sq) => sq === 'e2', targets: () => [{ to: 'e3' }, { to: 'e4' }], onMove: (a, b) => moves.push(a + b),
+  });
+  board.setPosition([{ id: 1, square: 'e2', type: 'p', color: 'w' }]);
+  const finger = (type, sq, { dx = 0, second = false } = {}) => el.dispatchEvent(new PointerEvent(type, {
+    bubbles: true, pointerType: 'touch', pointerId: second ? 2 : 1, isPrimary: !second, button: type === 'pointermove' ? -1 : 0,
+    clientX: 'abcdefgh'.indexOf(sq[0]) * 50 + 25 + dx, clientY: (8 - sq[1]) * 50 + 25,
+  }));
+  const tap = (sq) => { finger('pointerdown', sq); finger('pointerup', sq); };
+  const hold = (a, b) => { finger('pointerdown', a); finger('pointermove', b); };
+  const home = () => { const p = el.querySelector('.piece'); return p.style.transform === 'translate(400%, 600%)' && !p.matches('.dragging') && !el.querySelector('.finger'); };
+  try { fn({ el, moves, finger, tap, hold, home, board }); } finally { el.remove(); }
+});
+touchTest('tocar na peça e depois na casa joga', ({ el, moves, tap }) => {
+  tap('e2'); eq(el.querySelectorAll('.hint').length, 2); tap('e4'); eq(moves, ['e2e4']);
+});
+touchTest('arrastar joga ao soltar, e um tremor do dedo não vira arraste', ({ el, moves, finger, hold }) => {
+  finger('pointerdown', 'e2'); finger('pointermove', 'e2', { dx: 6 }); yes(!el.querySelector('.dragging'), 'tremor virou arraste'); finger('pointerup', 'e2');
+  hold('e2', 'e4'); yes(el.querySelector('.finger.is-ok'), 'faltou o círculo do dedo'); eq(moves, []); finger('pointerup', 'e4'); eq(moves, ['e2e4']);
+});
+touchTest('gesto interrompido ou casa proibida devolve a peça', ({ moves, finger, hold, home, board }) => {
+  hold('e2', 'e7'); finger('pointerup', 'e7'); yes(home(), 'casa proibida');
+  finger('pointerdown', 'a5'); finger('pointercancel', 'a5'); yes(!board.interrupted, 'não havia peça na mão');
+  hold('e2', 'e4'); finger('pointercancel', 'e4'); yes(home(), 'interrompido'); yes(board.interrupted, 'o corte precisa ficar anotado');
+  finger('pointerup', 'e4'); eq(moves, []);
+});
+touchTest('o tabuleiro segura o toque, para a borda da tela não virar "voltar"', ({ el }) => {
+  const touch = new Event('touchstart', { bubbles: true, cancelable: true });
+  el.querySelector('[data-sq=a1]').dispatchEvent(touch); yes(touch.defaultPrevented, 'o toque passou para o celular');
+});
+touchTest('um segundo dedo na tela não atrapalha', ({ moves, finger, hold }) => {
+  hold('e2', 'e3'); for (const type of ['pointerdown', 'pointermove', 'pointerup']) finger(type, 'a5', { second: true });
+  eq(moves, []); finger('pointerup', 'e3'); eq(moves, ['e2e3']);
+});
+touchTest('no modo marcar o dedo pinta e faz setas, sem mover peças', ({ el, moves, finger, tap, hold, home, board }) => {
+  const arrows = () => el.querySelectorAll('#arrows g').length;
+  board.setDrawing(true); tap('d4'); eq(el.querySelector('[data-sq=d4]').dataset.mark, 'red');
+  hold('e2', 'e4'); eq(arrows(), 0, 'a seta só aparece ao soltar:'); finger('pointerup', 'e4'); eq(arrows(), 1);
+  yes(home(), 'a peça saiu do lugar'); eq(moves, []);
+});
+
+touchTest('efeitos: contadores lado a lado, e o portal por baixo da peça', ({ el, board }) => {
+  const fx = [{ kind: 'trench', left: 2 }, { kind: 'bomb', left: 1, yours: true }, { kind: 'veteran' }];
+  const things = [{ kind: 'portal', square: 'e2', left: 4 }, { kind: 'wall', square: 'c4', left: 1 }];
+  const draw = (extra) => board.setPosition([{ id: 1, square: 'e2', type: 'p', color: 'w', fx }], extra);
+  draw({ things }); draw({ things }); // desenhar de novo não pode duplicar nada
+  eq(['.piece .fx', '.piece .fx-badge', '.portal', '.wall'].map((s) => el.querySelectorAll(s).length), [3, 2, 1, 1]);
+  yes(el.querySelector('.portal').compareDocumentPosition(el.querySelector('.piece')) & Node.DOCUMENT_POSITION_FOLLOWING, 'o portal cobriu a peça');
+  board.setOrientation('b'); eq(el.querySelector('.portal').style.transform, el.querySelector('.piece').style.transform, 'virar o tabuleiro:');
+});
 
 // ---------- partidas aleatórias com o Stockfish de verdade ----------
 const stats = { turnos: 0, poderes: {}, comMuralha: 0, semVisao: 0, visaoParcial: 0 };
@@ -246,7 +548,7 @@ await test('partidas aleatórias, poderes dos dois lados: estado coerente e Stoc
     const h = [s];
     for (let k = 0; k < 120 && !gameResult(s, h); k++) {
       const us = s.turn;
-      yes(!isAttacked(s, kingSq(s, other(us)), us), `rei capturável: ${toFen(s)}`);
+      yes(!isAttacked(s, kingSq(s, other(us)), us) || s.events.some((e) => e.power === 'bomba'), `rei capturável: ${toFen(s)}`);
       // o que o bot faria: avaliar a posição atual e alguns usos de poderes
       const ready = ALL.map((id) => [id, powerStatus(s, us, id)]).filter(([, x]) => x.ok);
       const peek = ready.length ? Array.from({ length: 3 }, () => { const x = ready[rnd(ready.length)][1].actions; return x[rnd(x.length)].state; }) : [];
@@ -270,7 +572,7 @@ await test('partidas aleatórias, poderes dos dois lados: estado coerente e Stoc
       }
       h.push(s); stats.turnos++;
       eq(s.board.filter((p) => p?.type === 'k').length, 2, 'reis:');
-      eq(s.board.some((p, i) => p?.type === 'p' && (i < 8 || i > 55)), false, 'peão na ponta:');
+      eq(s.board.some((p, i) => p?.type === 'p' && (i < 8 || i > 55) && relRank(i, p.color) !== 1), false, 'peão na última fileira:');
       const ids = s.board.filter(Boolean).map((p) => p.id); eq(new Set(ids).size, ids.length, 'ids:');
     }
   }

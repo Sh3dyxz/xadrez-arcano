@@ -6,12 +6,16 @@ import { POWERS, MAX_POINTS, getPower, totalCost } from './powers.js';
 import { powerActions, powerStatus, LOCKED_TURNS } from './power-rules.js';
 import { pickBotKit } from './power-values.js';
 import {
-  newGame, legalMoves, play, toSan, toUci, inCheck, kingSq, gameResult, isStuck, sqName, sqIdx, other,
+  newGame, legalMoves, play, toSan, toUci, inCheck, kingSq, gameResult, sqName, sqIdx, other, NO_EFFECTS,
 } from './rules.js';
 import { sfx, setSound } from './sound.js';
+import { load, store } from './store.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
+
+const TOUCH = matchMedia('(hover: none)').matches; // celular ou tablet: não existe "passar o mouse"
+const smallScreen = matchMedia('(max-width: 980px), (max-height: 560px)'); // mesma condição do style.css
 
 // ======================================================
 // Dados salvos no navegador (localStorage)
@@ -27,10 +31,10 @@ const defaults = {
   coords: true,
   theme: 'marfim',
 };
-const save = Object.assign({}, defaults, JSON.parse(localStorage.getItem(SAVE_KEY) || '{}'));
+const save = Object.assign({}, defaults, load(SAVE_KEY));
 save.loadout = [...new Set(save.loadout)].filter(getPower);
 while (totalCost(save.loadout) > MAX_POINTS) save.loadout.pop();
-const persist = () => localStorage.setItem(SAVE_KEY, JSON.stringify(save));
+const persist = () => store(SAVE_KEY, save);
 
 // ======================================================
 // Navegação entre telas
@@ -38,9 +42,37 @@ const persist = () => localStorage.setItem(SAVE_KEY, JSON.stringify(save));
 function show(name) {
   $$('.screen').forEach((s) => s.classList.toggle('is-active', s.dataset.screen === name));
   document.body.classList.toggle('in-game', name === 'game');
-  if (name === 'menu') renderMenuLoadout();
+  if (name === 'menu') renderMenu();
   if (name === 'setup') renderSetup();
-  if (name === 'inventory') renderInventory();
+  if (name === 'inventory') focusPower(smallScreen.matches ? null : focusedPower);
+  // fora do menu existe um passo a mais no histórico, para o botão "voltar" do celular
+  if (name !== 'menu' && !history.state?.inside) setHistory('pushState', { inside: true });
+  else if (name === 'menu' && history.state?.inside) { goingBack = true; history.back(); }
+}
+/** O navegador pode recusar (por exemplo, com o jogo dentro de outra página); aí ele segue sem isso. */
+function setHistory(how, state) {
+  try { history[how](state, ''); } catch { /* o botão "voltar" só perde o atalho para o menu */ }
+}
+/** Botão "voltar" do celular: fecha o que estiver por cima ou volta ao menu, em vez de sair do jogo. */
+let goingBack = false; // fomos nós que pedimos para voltar, ao abrir o menu
+addEventListener('popstate', () => {
+  const screen = $('.screen.is-active').dataset.screen;
+  if (screen === 'menu' || history.state?.inside) goingBack = false;
+  else if (goingBack || board.interrupted || closeTop()) { goingBack = false; setHistory('pushState', { inside: true }); }
+  else {
+    if (screen === 'game') leaveMatch();
+    $('#modal-result').hidden = true;
+    show('menu');
+  }
+});
+/** Fecha a pergunta, o painel ou a escolha de alvo que estiver aberta. Retorna se havia alguma. */
+function closeTop() {
+  if (!$('#modal-confirm').hidden) $('#confirm-no').click();
+  else if (!$('#modal-promo').hidden) $('#modal-promo').click(); // tocar fora das peças cancela
+  else if (game.targeting) cancelPower();
+  else if (smallScreen.matches && focusedPower) focusPower(null);
+  else return false;
+  return true;
 }
 document.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-goto]');
@@ -55,21 +87,26 @@ document.addEventListener('click', (e) => {
 (function motes() {
   const cv = $('#motes'), cx = cv.getContext('2d');
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  let w, h, dots;
+  const dpr = Math.min(devicePixelRatio, 2); // telas de celular chegam a 3, e aqui não faz diferença
+  let w = 0, h = 0, dots = [];
   const resize = () => {
-    w = cv.width = innerWidth * devicePixelRatio;
-    h = cv.height = innerHeight * devicePixelRatio;
+    h = cv.height = innerHeight * dpr;
+    const width = Math.round(innerWidth * dpr);
+    if (width === w) return; // só a altura mudou: a barra do navegador do celular apareceu ou sumiu
+    w = cv.width = width;
     dots = Array.from({ length: 46 }, () => ({
       x: Math.random() * w, y: Math.random() * h,
-      r: (Math.random() * 1.6 + 0.4) * devicePixelRatio,
-      vy: -(Math.random() * 0.25 + 0.05) * devicePixelRatio,
-      vx: (Math.random() - 0.5) * 0.1 * devicePixelRatio,
+      r: (Math.random() * 1.6 + 0.4) * dpr,
+      vy: -(Math.random() * 0.25 + 0.05) * dpr,
+      vx: (Math.random() - 0.5) * 0.1 * dpr,
       a: Math.random() * Math.PI * 2,
     }));
   };
   resize();
   addEventListener('resize', resize);
   (function frame() {
+    requestAnimationFrame(frame);
+    if (TOUCH && document.body.classList.contains('in-game')) return; // escondidas: poupa bateria
     cx.clearRect(0, 0, w, h);
     for (const d of dots) {
       d.y += d.vy; d.x += d.vx; d.a += 0.01;
@@ -80,7 +117,6 @@ document.addEventListener('click', (e) => {
       cx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
       cx.fill();
     }
-    requestAnimationFrame(frame);
   })();
 })();
 
@@ -96,7 +132,13 @@ const pointsMeter = () => {
 };
 
 // ---------------- Menu ----------------
-function renderMenuLoadout() {
+const botName = (level) => (level.max ? 'Stockfish 19' : `Bot ${level.name}`);
+
+function renderMenu() {
+  const match = savedMatch();
+  $('#btn-resume').hidden = !match;
+  $('#btn-play').classList.toggle('menu-btn--primary', !match);
+  if (match) $('#resume-hint').textContent = `${botName(getLevel(match.level))} · lance ${Math.ceil(match.history.length / 2)}`;
   const eq = equippedPowers();
   $('#menu-loadout').innerHTML = eq.map((p) => powerIcon(p)).join('');
   $('#menu-loadout-hint').textContent = eq.length ? plural(eq.length, 'poder equipado', 'poderes equipados') : 'Equipe seus poderes';
@@ -114,6 +156,7 @@ function renderSetup() {
       <p class="level__desc">${l.desc}</p>
       <div class="level__pips">${Array.from({ length: 6 }, (_, i) => `<i class="${i < l.pips ? 'on' : ''}"></i>`).join('')}</div>
     </button>`).join('');
+  $('#level-note').textContent = getLevel(save.level).desc;
   $$('#color-picker button').forEach((b) => b.classList.toggle('is-selected', b.dataset.color === save.color));
   $$('#bot-powers-picker button').forEach((b) => b.classList.toggle('is-selected', (b.dataset.bot === 'on') === save.botPowers));
   $('#setup-loadout').innerHTML = equippedPowers().map((p) => powerIcon(p)).join('') || '<span class="mini-loadout__empty">Nenhum</span>';
@@ -143,6 +186,13 @@ let focusedPower = null;
 const turnTag = (p) => (p.free ? '<span class="turn-tag turn-tag--free">Livre</span>' : '<span class="turn-tag">Gasta turno</span>');
 const costTag = (p) => `<span class="cost">${plural(p.cost, 'ponto', 'pontos')}</span>`;
 
+/** Mostra o detalhe de um poder; null fecha. Em telas pequenas ele abre por cima da lista. */
+function focusPower(id) {
+  focusedPower = id;
+  $('#power-detail').classList.toggle('is-open', !!id);
+  renderInventory();
+}
+
 function renderInventory() {
   const left = MAX_POINTS - totalCost(save.loadout);
   $('#points-left').textContent = left;
@@ -152,10 +202,11 @@ function renderInventory() {
       ${powerIcon(p)}<span>${p.name}</span><b>✕</b>
     </button>`).join('') || '<p class="loadout__empty">Nenhum poder equipado ainda.</p>';
 
-  $('#power-grid').innerHTML = POWERS.map((p) => {
+  $('#power-grid').innerHTML = POWERS.map((p, i) => {
+    const heading = p.cost === POWERS[i - 1]?.cost ? '' : `<h3 class="power-grid__head eyebrow">${plural(p.cost, 'ponto', 'pontos')}</h3>`;
     const equipped = save.loadout.includes(p.id);
     const cls = [equipped && 'is-equipped', !equipped && p.cost > left && 'is-pricey', focusedPower === p.id && 'is-focused'].filter(Boolean).join(' ');
-    return `<button class="power-card tier-${p.cost} ${cls}" data-power="${p.id}">
+    return `${heading}<button class="power-card tier-${p.cost} ${cls}" data-power="${p.id}">
       <span class="power-card__cost">${p.cost}</span>
       ${powerIcon(p)}
       <span class="power-card__name">${p.name}</span>
@@ -166,11 +217,13 @@ function renderInventory() {
   const p = getPower(focusedPower);
   const det = $('#power-detail');
   if (!p) {
-    det.innerHTML = '<p class="power-detail__empty">Selecione um poder<br>para ver seus segredos.</p>';
+    // em tela pequena o conteúdo fica até o painel terminar de descer
+    if (!smallScreen.matches) det.innerHTML = '<p class="power-detail__empty">Selecione um poder<br>para ver seus segredos.</p>';
     return;
   }
   const equipped = save.loadout.includes(p.id);
   det.innerHTML = `
+    <button class="sheet-close" data-close-detail aria-label="Fechar">✕</button>
     ${powerIcon(p, 'p-icon--lg')}
     <h3>${p.name}</h3>
     <div class="power-detail__tags">${costTag(p)}${turnTag(p)}</div>
@@ -195,17 +248,23 @@ function toggleEquip(id) {
   persist();
   renderInventory();
 }
+// girar o tablet ou esticar a janela muda o jeito de mostrar o detalhe
+smallScreen.addEventListener('change', () => { if ($('#screen-inventory').classList.contains('is-active')) renderInventory(); });
 $('#screen-inventory').addEventListener('click', (e) => {
   const card = e.target.closest('[data-power]');
   const un = e.target.closest('[data-unequip]');
   const tog = e.target.closest('[data-toggle-equip]');
+  if (e.target.closest('[data-close-detail]')) focusPower(null);
   if (card) {
     // o segundo clique no mesmo poder equipa ou remove
     if (focusedPower === card.dataset.power) toggleEquip(focusedPower);
-    else { sfx.click(); focusedPower = card.dataset.power; renderInventory(); }
+    else { sfx.click(); focusPower(card.dataset.power); }
   }
   if (un) toggleEquip(un.dataset.unequip);
-  if (tog) toggleEquip(tog.dataset.toggleEquip);
+  if (tog) {
+    toggleEquip(tog.dataset.toggleEquip);
+    if (smallScreen.matches) focusPower(null);
+  }
 });
 
 // ---------------- Opções ----------------
@@ -245,10 +304,11 @@ function toast(msg, ms = 2600) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('on'), ms);
 }
-function confirmBox(title, text) {
+function confirmBox(title, text, { danger = true } = {}) {
   return new Promise((resolve) => {
     $('#confirm-title').textContent = title;
     $('#confirm-text').textContent = text;
+    $('#confirm-yes').classList.toggle('cta--danger', danger);
     const m = $('#modal-confirm');
     m.hidden = false;
     const done = (v) => { m.hidden = true; $('#confirm-yes').onclick = $('#confirm-no').onclick = null; resolve(v); };
@@ -284,15 +344,18 @@ const board = new Board($('#board'), {
   isOwnPiece: (sq) => game.state.board[sqIdx(sq)]?.color === game.player,
   targets: (sq) => legalMoves(game.state, { from: sqIdx(sq) }).map((m) => ({ to: sqName(m.to), capture: m.capSq != null })),
   onMove: (from, to) => playerMove(sqIdx(from), sqIdx(to)),
-  onSelect: (sq) => explainStuck(game.state.board[sqIdx(sq)]),
+  onSelect: (sq) => explainEffects(sqIdx(sq)),
   onTarget: (sq) => pickTarget(sqIdx(sq)),
 });
 applyOptions();
 
-/** Avisa por que a peça clicada não se move. */
-function explainStuck(p) {
-  if (!p || !isStuck(p)) return;
-  toast(p.frozen ? 'Peça congelada: ela não se move neste turno.' : 'Peão na trincheira: protegido, mas preso no lugar.');
+/** Conta que efeito há na sua peça clicada: por que ela não se move, quando explode... */
+function explainEffects(i) {
+  const st = game.state, p = st.board[i], turns = (until) => lasting(until, st).left;
+  if (p.frozen && !legalMoves(st, { from: i }).length) toast('Peça congelada: ela não se move neste turno.');
+  else if (p.trench) toast('Peão na trincheira: protegido, mas preso no lugar.');
+  else if (p.bomb) toast(`Há uma bomba neste peão. Ele explode no fim ${turns(p.bomb) === 1 ? 'deste turno' : `do seu ${turns(p.bomb)}º turno, contando este`}.`, 3500);
+  else if (p.marked) toast(`Marca do Caçador: esta peça não pode receber Escudo nem Trincheira por ${plural(turns(p.marked), 'turno seu', 'turnos seus')}.`, 3500);
 }
 
 // ---------------- Desenho ----------------
@@ -302,15 +365,27 @@ const lasting = (until, st) => ({
   yours: ((until - st.turnNo) % 2 === 0 ? st.turn : other(st.turn)) === game.player,
 });
 
+/** Efeitos que aparecem em cima de uma peça. A Vingança do bot é secreta: só a sua é mostrada. */
+function effectsOn(p, i, st) {
+  const fx = ['shield', 'trench', 'frozen', 'marked', 'bomb'].filter((k) => p[k]).map((k) => ({ kind: k, ...lasting(p[k], st) }));
+  for (const g of st.guards) {
+    if (g.piece === p.id) fx.push({ kind: 'guard', ...lasting(g.until, st) });
+    if (g.pawn === p.id) fx.push({ kind: 'guardian' });
+  }
+  for (const v of st.vengeances) if (v.piece === p.id && v.color === game.player) fx.push({ kind: 'vengeance', ...lasting(v.until, st) });
+  for (const o of st.portals) if (o.squares.includes(i)) fx.push({ kind: 'portal', ...lasting(o.until, st) }); // a peça tapa o contador do portal
+  return [...fx, ...['veteran', 'crown'].filter((k) => p[k]).map((kind) => ({ kind }))];
+}
+
 function drawState(st, mark) {
-  const position = st.board.flatMap((p, i) => (p ? [{
-    id: p.id, square: sqName(i), type: p.type, color: p.color,
-    fx: ['shield', 'trench', 'frozen'].filter((k) => p[k]).map((k) => ({ kind: k, ...lasting(p[k], st) })),
-  }] : []));
-  board.setPosition(position, {
+  const checked = ['w', 'b'].find((c) => inCheck(st, c)); // uma bomba pode deixar em xeque quem acabou de jogar
+  board.setPosition(st.board.flatMap((p, i) => (p ? [{ id: p.id, square: sqName(i), type: p.type, color: p.color, fx: effectsOn(p, i, st) }] : [])), {
     lastMove: mark && { from: sqName(mark.from), to: sqName(mark.to) },
-    check: inCheck(st) ? sqName(kingSq(st, st.turn)) : null,
-    walls: st.walls.map((w) => ({ square: sqName(w.sq), ...lasting(w.until, st) })),
+    check: checked && sqName(kingSq(st, checked)),
+    things: [
+      ...st.walls.map(({ sq, until }) => ({ kind: 'wall', square: sqName(sq), ...lasting(until, st) })),
+      ...st.portals.flatMap(({ squares, until }) => squares.map((sq) => ({ kind: 'portal', square: sqName(sq), ...lasting(until, st) }))),
+    ],
   });
   renderCaptured(st);
 }
@@ -345,6 +420,9 @@ function viewTo(ply) {
   game.history[Math.max(ply, current)].capture ? sfx.capture() : sfx.move();
 }
 
+/** "lance 12" = depois das brancas; "lance 12…" = depois das pretas. */
+const plyName = (ply) => (ply ? `lance ${Math.ceil(ply / 2)}${ply % 2 ? '' : '…'}` : 'início');
+
 function navigate(where) {
   const len = game.history.length - 1;
   const cur = game.viewPly ?? len;
@@ -368,20 +446,49 @@ document.addEventListener('keydown', (e) => {
   navigate(key);
 });
 
+// ---------------- Partida salva ----------------
+// O celular costuma descarregar a página quando você troca de aplicativo. Por isso a partida
+// é guardada a cada turno, e o menu oferece "Continuar".
+const MATCH_KEY = 'xadrez-arcano:partida', MATCH_VERSION = 1;
+
+function savedMatch() {
+  const m = load(MATCH_KEY);
+  return m?.v === MATCH_VERSION ? m : null;
+}
+function saveMatch() {
+  const { level, player, state, mark, freePower, botPower, history, over } = game;
+  store(MATCH_KEY, over ? null : { v: MATCH_VERSION, level: level.id, player, state, mark, freePower, botPower, history });
+}
+
 // ---------------- Começo da partida ----------------
-async function startGame() {
+function startGame() {
   const level = getLevel(save.level);
-  const token = ++game.token;
   const player = save.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : save.color;
   const botKit = save.botPowers ? pickBotKit(save.loadout, level) : [];
   const state = newGame({ [player]: save.loadout, [other(player)]: botKit });
-  Object.assign(game, {
-    level, player, state, over: false, thinking: false, mark: null, freePower: null, botPower: null, targeting: null,
-    history: [{ state, mark: null }], viewPly: null,
-  });
+  store(MATCH_KEY, null);
+  openMatch({ level, player, state, mark: null, freePower: null, botPower: null, history: [{ state, mark: null }] });
+  if (botKit.length) toast(`O bot trouxe ${botKit.map((id) => getPower(id).name).join(', ').replace(/, ([^,]*)$/, ' e $1')}.`, 4500);
+}
 
-  $('#bot-name').textContent = level.max ? 'Stockfish 19' : `Bot ${level.name}`;
-  $('#bot-sub').textContent = `${level.name} · ${level.elo}`;
+function resumeGame() {
+  const saved = savedMatch();
+  if (!saved) { renderMenu(); return; } // ela terminou em outra aba
+  const { level, player, state, mark, freePower, botPower, history } = saved;
+  const full = (st) => ({ ...NO_EFFECTS, ...st }); // uma partida de antes dos poderes novos não tem todos os campos
+  openMatch({
+    level: getLevel(level), player, state: full(state), mark, freePower, botPower,
+    history: history.map((h) => ({ ...h, state: full(h.state) })),
+  });
+}
+
+/** Abre a tela de partida, do começo ou de onde parou. */
+async function openMatch(match) {
+  Object.assign(game, match, { over: false, thinking: false, targeting: null, viewPly: null });
+  const token = ++game.token, { level, player, state } = game;
+
+  $('#bot-name').textContent = botName(level);
+  $('#bot-sub').innerHTML = `<i>${level.name} · </i>${level.elo}`;
   $('#bot-avatar').innerHTML = `<img src="${pieceUrl('b', level.piece)}" alt="">`;
   $('#you-sub').textContent = player === 'w' ? 'Brancas' : 'Pretas';
   $('#thinking').classList.remove('on');
@@ -389,13 +496,13 @@ async function startGame() {
 
   board.setPosition([]); // limpa para as peças "nascerem"
   board.setOrientation(player);
+  setDrawing(false);
   show('game');
   refresh();
   sfx.start();
-  if (botKit.length) toast(`O bot trouxe ${botKit.map((id) => getPower(id).name).join(', ').replace(/, ([^,]*)$/, ' e $1')}.`, 4500);
 
   try {
-    await bot.prepare(level, botKit.length > 0);
+    await bot.prepare(level, state.powers[other(player)].length > 0);
   } catch {
     if (token === game.token) engineFailed();
     return;
@@ -408,24 +515,51 @@ function engineFailed() {
   game.thinking = false;
   $('#thinking').classList.remove('on');
   refresh();
-  $('#status').textContent = 'Stockfish não carregou';
-  toast('Não foi possível iniciar o Stockfish. Abra o jogo pelo arquivo Jogar.bat.');
+  setStatus('Stockfish não carregou');
+  toast('Não foi possível iniciar o Stockfish. Recarregue a página.', 6000);
 }
 
 // ---------------- Lances ----------------
 /** Registra o fim de um turno (lance normal ou poder que gasta turno). */
 function commitTurn(state, { mark, label, power = null, note = '', capture = false }) {
+  const news = happenings(state), boom = news.some((n) => n.boom);
   game.state = state;
   game.mark = mark;
   game.freePower = null;
   if (state.turn !== game.player) game.botPower = null; // você já respondeu ao poder do bot
-  game.history.push({ state, mark, label, power, note, capture });
+  game.history.push({ state, mark, label, power, note: [note, ...news.map((n) => n.text)].filter(Boolean).join(' · '), capture: capture || boom });
   refresh();
-  if (inCheck(state)) sfx.check();
+  if (news.length) {
+    toast(news.map((n) => n.text).join(' '), 5000);
+    for (const n of news) board.pulse([n.square], n.boom);
+  }
+  if (boom) sfx.boom();
+  else if (inCheck(state)) sfx.check();
   else if (capture) sfx.capture();
   else if (power && !getPower(power).free) sfx.power();
   else sfx.move();
   checkGameOver();
+  saveMatch();
+}
+
+/** O que os efeitos fizeram sozinhos no turno que terminou: [{ text, square, boom }]. */
+function happenings(st) {
+  return st.events.flatMap(({ power, color, id, sq, safe }) => {
+    const i = sq ?? st.board.findIndex((p) => p?.id === id);
+    if (i < 0) return []; // a peça nem está mais no tabuleiro
+    const mine = color === game.player, where = sqName(i);
+    let text;
+    if (power === 'guardacostas') {
+      text = mine ? `Guarda-Costas: o peão caiu no lugar da sua peça, que foi para ${where}.` : `Guarda-Costas: você levou só o peão, e a peça escapou para ${where}.`;
+    } else if (power === 'vinganca') {
+      text = mine ? `Vingança: a peça que capturou a sua ficou congelada em ${where}.` : `Era a peça da Vingança! A sua, em ${where}, fica congelada no seu próximo turno.`;
+    } else if (safe) text = `A bomba explodiu, mas a proteção salvou o peão de ${where}.`;
+    else {
+      text = `A bomba explodiu: ${mine ? 'você' : 'o bot'} perdeu o peão de ${where}.`;
+      if (inCheck(st, color)) text += mine ? ' Seu rei ficou em xeque, e você responde no seu turno.' : ' O rei dele ficou em xeque, e ele responde no turno dele.';
+    }
+    return [{ text, square: where, boom: power === 'bomba' }];
+  });
 }
 
 function commitMove(m) {
@@ -474,7 +608,7 @@ async function botTurn() {
   if (plan.power) {
     const { id, path } = plan.power;
     const action = powerActions(state, id).find((a) => String(a.path) === String(path));
-    game.botPower = { id, where: pathText(path) };
+    game.botPower = { id, where: getPower(id).secret ? 'alvo secreto' : pathText(path) };
     announcePower(id, path);
     if (!getPower(id).free) setThinking(false);
     if (applyPower(id, action, benefit(plan))) return;
@@ -502,17 +636,28 @@ function announcePower(id, path) {
   el.innerHTML = `<div class="p-icon">${p.icon}</div><span>O bot usou<strong>${p.name}</strong></span>`;
   clearTimeout(callTimer);
   callTimer = setTimeout(() => el.classList.remove('on'), 2200);
-  board.pulse(path.filter((x) => typeof x === 'number').map(sqName));
+  if (!p.secret) board.pulse(path.filter((x) => typeof x === 'number').map(sqName));
 }
 
 // ---------------- Usar poderes ----------------
-function activatePower(id) {
+async function activatePower(id) {
   if (game.targeting?.id === id) { cancelPower(); return; }
   if (game.over) return;
   const status = game.thinking ? { ok: false, reason: 'Espere a sua vez.' } : powerStatus(game.state, game.player, id);
-  if (!status.ok) { toast(`${getPower(id).name}: ${status.reason}`); return; }
+  if (!status.ok) {
+    toast(`${getPower(id).name}: ${status.reason}`);
+    renderPowerHint(id); // no toque, é assim que se lê o que o poder faz
+    return;
+  }
   if (game.viewPly !== null) viewTo(Infinity);
   sfx.click();
+  setDrawing(false);
+  if (!status.actions[0].path.length) { // nada para escolher: pergunta antes, para um toque sem querer não gastar o poder
+    const st = game.state, p = getPower(id);
+    if (await confirmBox(`Usar ${p.name}?`, p.desc, { danger: false }) && game.state === st && !game.over) executePower(id, status.actions[0]);
+    return;
+  }
+  $('.board-wrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); // celular baixo: o alvo está no tabuleiro
   game.targeting = { id, actions: status.actions, picks: [] };
   advanceTargeting();
 }
@@ -553,13 +698,16 @@ const pathText = (path) => path.map((x) => (typeof x === 'number' ? sqName(x) : 
 
 /** Aplica um poder, seu ou do bot. Retorna true se ele gastou o turno. */
 function applyPower(id, action, extra = '') {
-  const p = getPower(id), note = `${p.name}: ${pathText(action.path)}${extra}`;
+  const p = getPower(id), hidden = p.secret && game.state.turn !== game.player;
+  const note = [p.name, hidden ? 'alvo secreto' : pathText(action.path)].filter(Boolean).join(': ') + extra;
   if (p.free) {
     // não gasta turno: aplica o efeito e espera o lance normal
     game.state = action.state;
     game.freePower = { id, note };
     refresh();
     sfx.power();
+    // o do bot só é salvo com o lance que ele já escolheu para jogar em seguida
+    if (game.state.turn === game.player) saveMatch();
     return false;
   }
   const lost = (st) => st.captured.w.length + st.captured.b.length;
@@ -567,7 +715,8 @@ function applyPower(id, action, extra = '') {
   return true;
 }
 function executePower(id, action) {
-  if (applyPower(id, action) && !game.over) botTurn();
+  if (applyPower(id, action)) { if (!game.over) botTurn(); }
+  else if (id === 'coroacao') board.select(sqName(action.path[0])); // já mostra aonde ela vai como dama
 }
 
 function endTargeting() {
@@ -614,14 +763,20 @@ function showResult(kind, title, text) {
 
 // ---------------- Painéis ----------------
 function renderStatus() {
-  const s = $('#status');
   const check = myTurn() && inCheck(game.state);
-  s.classList.toggle('warn', check);
-  s.textContent = game.over ? 'Partida encerrada'
+  setStatus(game.over ? 'Partida encerrada'
     : game.thinking ? 'O bot está pensando…'
       : !myTurn() ? 'Vez do bot'
         : check ? 'Você está em xeque!'
-          : game.freePower ? 'Agora faça seu lance' : 'Sua vez';
+          : game.freePower ? 'Agora faça seu lance' : 'Sua vez', check);
+}
+/** O texto aparece no painel e, em telas pequenas, na sua barra (que também avisa quando você está revendo). */
+function setStatus(text, warn = false) {
+  for (const s of $$('.status')) {
+    const reviewing = game.viewPly !== null && s.classList.contains('status--mini');
+    s.textContent = reviewing ? `Revendo: ${plyName(game.viewPly)}` : text;
+    s.classList.toggle('warn', warn && !reviewing);
+  }
 }
 
 function renderMoves() {
@@ -638,18 +793,26 @@ function renderMoves() {
   let html = '';
   for (let ply = 1; ply <= len; ply += 2) html += `<li><span class="n">${(ply + 1) / 2}.</span>${cell(ply)}${cell(ply + 1)}</li>`;
   ol.innerHTML = html;
-  if (reviewing) ol.querySelector('.current')?.scrollIntoView({ block: 'nearest' });
-  else ol.scrollTop = ol.scrollHeight;
+  scrollMoves();
 
   // aviso "revendo" + botões de navegação
   $('#review-tag').hidden = !reviewing;
-  $('#review-ply').textContent = current ? `lance ${Math.ceil(current / 2)}${current % 2 ? '' : '…'}` : 'início';
+  $('#review-ply').textContent = plyName(current);
   board.el.classList.toggle('reviewing', reviewing);
   $$('#nav-bar button').forEach((b) => {
     const back = b.dataset.nav === 'start' || b.dataset.nav === 'prev';
     b.disabled = back ? current === 0 : current === len;
   });
 }
+
+/** Deixa à vista o lance destacado: a lista rola para baixo ou, em telas pequenas, para o lado. */
+function scrollMoves() {
+  const ol = $('#moves');
+  if (game.viewPly === 0) ol.scrollTop = ol.scrollLeft = 0;
+  else if (game.viewPly !== null) ol.querySelector('.current').scrollIntoView({ block: 'nearest', inline: 'center' });
+  else { ol.scrollTop = ol.scrollHeight; ol.scrollLeft = ol.scrollWidth; }
+}
+addEventListener('resize', scrollMoves); // girar o celular muda a largura da lista
 
 const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 function renderCaptured(st) {
@@ -680,37 +843,60 @@ function renderPowerBar() {
 
 /** Poderes do bot, sempre à vista na barra dele. */
 function renderBotPowers() {
-  const foe = other(game.player), locked = LOCKED_TURNS - game.state.turnsDone[foe];
-  $('#bot-powers').innerHTML = game.state.powers[foe].map(({ id, used }) => {
-    const p = getPower(id);
-    const when = used ? 'Já usado' : locked > 0 ? `Liberado no ${LOCKED_TURNS + 1}º turno dele` : 'Pode ser usado a qualquer momento';
-    return `<button class="foe-power ${used ? 'is-used' : locked > 0 ? 'is-locked' : ''}" aria-label="${p.name}: ${p.foe} ${when}.">
-      <span class="p-icon tier-${p.cost}">${p.icon}</span>
+  const st = game.state, foe = other(game.player), locked = LOCKED_TURNS - st.turnsDone[foe];
+  const banned = st.bans.some((b) => b.color === foe), secret = st.vengeances.find((v) => v.color === foe);
+  $('#bot-powers').innerHTML = st.powers[foe].map(({ id, used }) => {
+    const p = getPower(id), left = p.secret && secret ? lasting(secret.until, st).left : 0; // o segredo é a peça, não o prazo
+    const when = left ? `Em ação por mais ${plural(left, 'turno seu', 'turnos seus')}` : used ? 'Já usado'
+      : locked > 0 ? `Liberado no ${LOCKED_TURNS + 1}º turno dele` : banned ? 'Proibido até o fim do turno dele' : 'Pode ser usado a qualquer momento';
+    return `<button class="foe-power ${left ? '' : used ? 'is-used' : locked > 0 || banned ? 'is-locked' : ''}" aria-label="${p.name}: ${p.foe} ${when}.">
+      <span class="p-icon tier-${p.cost}">${p.icon}</span>${left ? `<b class="fx-badge fx-badge--vengeance">${left}</b>` : ''}
       <span class="foe-power__tip tier-${p.cost}"><strong>${p.name}</strong><em>${when}</em>${p.foe}</span>
     </button>`;
   }).join('');
 }
 
+/** O que acabou de acontecer: o poder que o bot usou e os efeitos que agiram sozinhos. */
+function latestNews() {
+  const { botPower } = game, p = botPower && getPower(botPower.id);
+  return [p && `O bot usou ${p.name}${botPower.where && ` (${botPower.where})`}. ${p.foe}`, ...happenings(game.state).map((n) => n.text)].filter(Boolean).join(' ');
+}
+
 /** Linha de ajuda embaixo dos poderes; hoverId = poder com o mouse em cima. */
 function renderPowerHint(hoverId = null) {
-  const box = $('#power-hint'), t = game.targeting;
+  const box = $('#power-hint'), t = game.targeting, seen = game.history[game.viewPly], news = game.over ? '' : latestNews();
   const locked = LOCKED_TURNS - game.state.turnsDone[game.player];
   $('#power-cancel').hidden = !t;
   box.classList.toggle('is-active', !!t);
-  if (t) box.textContent = getPower(t.id).steps[t.picks.length] + '.';
-  else if (hoverId) box.textContent = getPower(hoverId).desc;
-  else if (game.botPower && !game.over) box.textContent = `O bot usou ${getPower(game.botPower.id).name} (${game.botPower.where}). ${getPower(game.botPower.id).foe}`;
+  if (t) {
+    const p = getPower(t.id);
+    box.innerHTML = `${p.steps[t.picks.length]}.${t.picks.length ? '' : `<small>${p.desc}</small>`}`;
+  } else if (hoverId) box.textContent = getPower(hoverId).desc;
+  else if (board.drawing) box.textContent = 'Toque numa casa para pintar ou arraste para fazer uma seta. Para voltar a jogar, toque em Marcar.';
+  else if (seen?.note) box.textContent = seen.note;
+  else if (seen && !game.over) box.textContent = `Você está revendo a partida. ${TOUCH ? 'Toque' : 'Clique'} no tabuleiro para voltar à posição atual.`;
+  else if (news) box.textContent = news;
   else if (!game.state.powers[game.player].length) box.textContent = 'Nenhum poder equipado nesta partida.';
   else if (locked > 0) box.textContent = `Liberados no seu ${LOCKED_TURNS + 1}º turno (${locked === 1 ? 'falta' : 'faltam'} ${locked}).`;
-  else if (game.freePower && myTurn()) box.textContent = 'Poder ativado. Agora faça seu lance normal.';
+  else if (game.freePower && myTurn()) box.textContent = 'Poder ativado. Agora faça seu lance.';
   else box.textContent = 'Um poder por turno, cada um uma vez por partida.';
 }
 $('#power-bar').addEventListener('click', (e) => {
   const b = e.target.closest('[data-use-power]');
   if (b) activatePower(b.dataset.usePower);
 });
-$('#power-bar').addEventListener('mouseover', (e) => renderPowerHint(e.target.closest('[data-use-power]')?.dataset.usePower));
-$('#power-bar').addEventListener('mouseleave', () => renderPowerHint());
+if (!TOUCH) {
+  $('#power-bar').addEventListener('mouseover', (e) => renderPowerHint(e.target.closest('[data-use-power]')?.dataset.usePower));
+  $('#power-bar').addEventListener('mouseleave', () => renderPowerHint());
+} else {
+  // tocar num poder do bot abre a explicação dele; tocar de novo, ou em outro lugar, fecha
+  const openTip = (tip) => $$('.foe-power').forEach((b) => b.classList.toggle('is-open', b === tip));
+  $('#bot-powers').addEventListener('click', (e) => {
+    const tapped = e.target.closest('.foe-power');
+    openTip(tapped?.classList.contains('is-open') ? null : tapped);
+  });
+  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.foe-power')) openTip(null); });
+}
 $('#power-cancel').addEventListener('click', () => { sfx.click(); cancelPower(); });
 
 // ---------------- Escolha de peça (promoção) ----------------
@@ -730,27 +916,40 @@ function choosePiece(types) {
 }
 
 // ---------------- Botões da partida ----------------
-$('#start-game').addEventListener('click', () => startGame());
+/** Liga ou desliga o modo "marcar" (casas e setas com o dedo). */
+function setDrawing(on) {
+  board.setDrawing(on);
+  $('#btn-draw').classList.toggle('is-on', on);
+  $('#btn-draw').setAttribute('aria-pressed', on);
+  renderPowerHint();
+}
+$('#btn-draw').addEventListener('click', () => {
+  sfx.click();
+  if (game.targeting) cancelPower();
+  setDrawing(!board.drawing);
+});
+$('#btn-resume').addEventListener('click', () => resumeGame());
+$('#start-game').addEventListener('click', async () => {
+  const old = savedMatch();
+  if (old && !(await confirmBox('Começar outra partida?', `A partida em andamento contra o ${botName(getLevel(old.level))} será perdida.`))) return;
+  startGame();
+});
 $('#btn-flip').addEventListener('click', () => { sfx.click(); board.setOrientation(board.orientation === 'w' ? 'b' : 'w'); });
 $('#btn-resign').addEventListener('click', async () => {
   if (game.over) return;
   if (!(await confirmBox('Desistir da partida?', 'O bot será declarado vencedor.'))) return;
-  endByAbandon();
+  leaveMatch();
+  saveMatch(); // acabou: não fica nada para continuar
+  refresh();
   showResult('lose', 'Derrota', 'Você desistiu da partida.');
 });
-$('#btn-menu').addEventListener('click', async () => {
-  if (!game.over && game.history.length > 1) {
-    if (!(await confirmBox('Sair para o menu?', 'A partida atual será perdida.'))) return;
-  }
-  endByAbandon();
-  show('menu');
-});
-function endByAbandon() {
+// sair não perde a partida: ela continua salva e aparece em "Continuar"
+$('#btn-menu').addEventListener('click', () => { sfx.click(); leaveMatch(); show('menu'); });
+function leaveMatch() {
   game.over = true;
   game.token++;
   if (game.thinking) bot.stop();
   setThinking(false);
-  refresh();
 }
 $('#btn-rematch').addEventListener('click', () => startGame());
 $('#btn-review').addEventListener('click', () => { $('#modal-result').hidden = true; });
@@ -758,4 +957,5 @@ $('#btn-result-menu').addEventListener('click', () => { $('#modal-result').hidde
 
 // Começa a carregar o Stockfish em segundo plano já no menu
 setTimeout(() => bot.warmUp(), 300);
+setHistory('replaceState', null); // recarregou a página fora do menu: começa do zero
 show('menu');

@@ -1,12 +1,13 @@
 // O "juiz" do jogo: regras oficiais do xadrez + o estado extra dos poderes
-// (escudo, trincheira, congelamento, muralha). Os poderes em si ficam em power-rules.js.
+// (escudos, muralhas, bombas, portais...). Os poderes em si ficam em power-rules.js.
 //
 // O estado nunca é modificado: cada lance devolve um estado NOVO. Assim, guardar
 // o histórico da partida é só guardar a lista de estados.
 //
-// Casas são números de 0 (a1) a 63 (h8). Peça: { id, type, color, hasMoved,
-// shield?, trench?, frozen? }, em que os três últimos guardam o último turno em que
-// o efeito ainda vale.
+// Casas são números de 0 (a1) a 63 (h8). Peça: { id, type, color, hasMoved } e, às vezes:
+//   shield, trench, frozen, marked, crown: último turno em que o efeito ainda vale
+//   bomb: turno no fim do qual o peão explode
+//   veteran: true se o peão também captura reto para a frente
 
 export const sqName = (i) => 'abcdefgh'[i & 7] + ((i >> 3) + 1);
 export const sqIdx = (s) => 'abcdefgh'.indexOf(s[0]) + (+s[1] - 1) * 8;
@@ -14,13 +15,15 @@ export const other = (c) => (c === 'w' ? 'b' : 'w');
 export const forward = (c) => (c === 'w' ? 1 : -1);
 /** Fileira relativa ao dono: 1 = fileira inicial das peças dele, 8 = promoção. */
 export const relRank = (i, c) => (c === 'w' ? (i >> 3) + 1 : 8 - (i >> 3));
+/** A casa fica na 1ª ou na última fileira? */
+export const onEdge = (i) => i < 8 || i > 55;
 /** Anda df colunas e dr fileiras; -1 se sair do tabuleiro. */
 export const step = (i, df, dr) => {
   const f = (i & 7) + df, r = (i >> 3) + dr;
   return f < 0 || f > 7 || r < 0 || r > 7 ? -1 : r * 8 + f;
 };
 
-const ORTHO = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+export const ORTHO = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const DIAG = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
 const ALL8 = [...ORTHO, ...DIAG];
 const KNIGHT = [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]];
@@ -30,6 +33,23 @@ export const neighbors = (i) => ALL8.map(([f, r]) => step(i, f, r)).filter((t) =
 
 // ---------- criação ----------
 export const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+
+/** Efeitos que não ficam numa peça. "until" é o último turno em que cada um ainda vale. */
+export const NO_EFFECTS = {
+  walls: [],      // Muralha e Rastro: { sq, until }
+  portals: [],    // Portal: { color, squares: [a, b], until }
+  guards: [],     // Guarda-Costas: { piece, pawn, until }, com os ids das duas peças
+  vengeances: [], // Vingança: { color, piece, until }, com o id da peça marcada (null = segredo do outro)
+  bans: [],       // Proibição: { color, until }, em que color é quem está proibido
+  events: [],     // o que aconteceu sozinho no último turno (bomba, Guarda-Costas, Vingança)
+};
+const LASTING = ['walls', 'portals', 'guards', 'vengeances', 'bans'];
+/** O estado como esta cor o conhece: a Vingança é secreta, e o outro lado só sabe que ela está ativa. */
+export const hideSecrets = (st, color) => (st.vengeances.length
+  ? { ...st, vengeances: st.vengeances.map((v) => (v.color === color ? v : { ...v, piece: null })) } : st);
+
+/** Efeitos que ficam numa peça e têm prazo. */
+const TIMED = ['shield', 'trench', 'frozen', 'marked', 'crown'];
 
 export function fromFen(fen, powers = { w: [], b: [] }) {
   const [rows, turn, castling = '-', ep = '-', half = '0', full = '1'] = fen.split(' ');
@@ -53,16 +73,16 @@ export function fromFen(fen, powers = { w: [], b: [] }) {
     unmoved(base + (c.toLowerCase() === 'k' ? 7 : 0));
   }
   return {
+    ...NO_EFFECTS,
     board, turn, nextId,
     ep: ep === '-' ? null : sqIdx(ep),
     half: +half, full: +full,
-    walls: [],                         // [{ sq, until }]
     turnNo: 1,                         // contador global de turnos
     turnsDone: { w: 0, b: 0 },         // turnos já concluídos por cada jogador
     captured: { w: [], b: [] },        // tipos das peças perdidas por cada cor
     powers: { w: powers.w.map((id) => ({ id, used: false })), b: powers.b.map((id) => ({ id, used: false })) },
     powerThisTurn: false,              // já usou um poder livre neste turno?
-    lastPower: { w: null, b: null },   // guardado para o Espelho (futuro)
+    lastPower: { w: null, b: null },   // último poder que cada cor usou
   };
 }
 export const newGame = (powers) => fromFen(START_FEN, powers);
@@ -73,25 +93,37 @@ export const isEmpty = (st, i) => !st.board[i] && !isWall(st, i);
 export const isImmune = (p) => !!(p.shield || p.trench);
 export const isStuck = (p) => !!(p.frozen || p.trench);
 
-/** Casas atacadas pela peça em i (peça congelada ou entrincheirada continua atacando). */
-export function attacksFrom(st, i) {
-  const p = st.board[i], out = [];
-  const add = (df, dr) => { const t = step(i, df, dr); if (t >= 0 && !isWall(st, t)) out.push(t); };
-  if (p.type === 'p') { add(-1, forward(p.color)); add(1, forward(p.color)); }
-  else if (p.type === 'n') for (const [f, r] of KNIGHT) add(f, r);
-  else if (p.type === 'k') for (const [f, r] of ALL8) add(f, r);
-  else {
-    for (const [f, r] of SLIDES[p.type]) {
-      for (let t = step(i, f, r); t >= 0 && !isWall(st, t); t = step(t, f, r)) {
-        out.push(t);
-        if (st.board[t]) break;
-      }
+/** Casas que uma peça em i alcança andando nessas direções, até a primeira peça ou muralha. */
+function rays(st, i, dirs) {
+  const out = [];
+  for (const [f, r] of dirs) {
+    for (let t = step(i, f, r); t >= 0 && !isWall(st, t); t = step(t, f, r)) {
+      out.push(t);
+      if (st.board[t]) break;
     }
   }
   return out;
 }
+
+/** Casas atacadas pela peça em i (peça congelada ou entrincheirada continua atacando). */
+export function attacksFrom(st, i) {
+  const p = st.board[i];
+  if (SLIDES[p.type]) return rays(st, i, SLIDES[p.type]);
+  const steps = p.type === 'n' ? KNIGHT : p.type === 'k' ? ALL8 : [[-1, forward(p.color)], [1, forward(p.color)]];
+  return steps.map(([f, r]) => step(i, f, r)).filter((t) => t >= 0 && !isWall(st, t));
+}
+
+/** A casa está atacada pela cor "by"? Olha da casa para fora, até achar quem ataca. */
 export function isAttacked(st, sq, by) {
-  for (let i = 0; i < 64; i++) if (st.board[i]?.color === by && attacksFrom(st, i).includes(sq)) return true;
+  const foe = (t) => (t >= 0 && st.board[t]?.color === by ? st.board[t].type : '');
+  for (const [f, r] of KNIGHT) if (foe(step(sq, f, r)) === 'n') return true;
+  for (const f of [-1, 1]) if (foe(step(sq, f, -forward(by))) === 'p') return true;
+  for (const [f, r] of ALL8) {
+    let t = step(sq, f, r);
+    if (foe(t) === 'k') return true;
+    while (t >= 0 && isEmpty(st, t)) t = step(t, f, r);
+    if (foe(t) === 'q' || foe(t) === (f && r ? 'b' : 'r')) return true;
+  }
   return false;
 }
 export const kingSq = (st, c) => st.board.findIndex((p) => p && p.type === 'k' && p.color === c);
@@ -112,9 +144,51 @@ export function castle(st, color, side, late = false) {
   return { from, to, rookFrom, rookTo };
 }
 
+// ---------- capturas ----------
+const find = (st, id) => st.board.findIndex((p) => p?.id === id);
+
+/** O peão do Guarda-Costas continua encostado na peça que protege? */
+function together(st, { piece, pawn }) {
+  const a = find(st, piece), b = find(st, pawn);
+  return a >= 0 && b >= 0 && st.board[b].type === 'p' && neighbors(a).includes(b);
+}
+/** O Guarda-Costas que protege esta peça agora. Ele só age no turno do adversário. */
+const guardOf = (st, p) => (p.color === st.turn ? undefined : st.guards.find((g) => g.piece === p.id && together(st, g)));
+
+/**
+ * Captura a peça da casa sq, num lance ou num poder.
+ *   by: casa da peça que captura; null quando não há uma (Cerco, Kamikaze)
+ */
+export function capture(st, sq, by = null) {
+  const board = st.board.slice(), events = [...st.events], prey = board[sq], guard = guardOf(st, prey);
+  let { vengeances } = st, lost = prey;
+  board[sq] = null;
+  if (guard) { // o peão cai no lugar da peça, que vai para a casa dele
+    const post = find(st, guard.pawn);
+    lost = board[post];
+    board[post] = { ...prey, hasMoved: true };
+    events.push({ power: 'guardacostas', color: prey.color, id: prey.id });
+  }
+  // Vingança: quem capturou fica congelado no próximo turno dele (o rei nunca é afetado)
+  if (by != null && board[by].type !== 'k' && vengeances.some((v) => v.piece === lost.id)) {
+    board[by] = { ...board[by], frozen: st.turnNo + 2 };
+    vengeances = vengeances.filter((v) => v.piece !== lost.id);
+    events.push({ power: 'vinganca', color: lost.color, id: board[by].id });
+  }
+  return { ...st, board, vengeances, events, captured: fallen(st, lost) };
+}
+const fallen = (st, { color, type }) => ({ ...st.captured, [color]: [...st.captured[color], type] });
+
+/** Um peão vira outra peça: o que só valia para peões acaba. */
+export function promoted(p, type) {
+  const { trench, bomb, veteran, ...rest } = p;
+  return { ...rest, type, hasMoved: true };
+}
+
 // ---------- lances ----------
 function pseudoMoves(st, onlyFrom) {
   const us = st.turn, out = [];
+  const prey = (t) => { const v = st.board[t]; return !!v && v.color !== us && v.type !== 'k' && !isImmune(v); };
   for (let i = 0; i < 64; i++) {
     const p = st.board[i];
     if (!p || p.color !== us || isStuck(p) || (onlyFrom != null && i !== onlyFrom)) continue;
@@ -124,114 +198,148 @@ function pseudoMoves(st, onlyFrom) {
         else out.push(m);
       };
       const one = step(i, 0, forward(us));
-      if (one >= 0 && isEmpty(st, one)) {
+      if (isEmpty(st, one)) {
         add({ from: i, to: one });
         const two = step(one, 0, forward(us));
         if (!p.hasMoved && relRank(i, us) === 2 && isEmpty(st, two)) out.push({ from: i, to: two, double: one });
-      }
+      } else if (p.veteran && prey(one)) add({ from: i, to: one, capSq: one });
       for (const t of attacksFrom(st, i)) {
         const capSq = t === st.ep ? step(t, 0, -forward(us)) : t;
-        const v = st.board[capSq];
-        if (v && v.color !== us && !isImmune(v)) add({ from: i, to: t, capSq });
+        if (prey(capSq)) add({ from: i, to: t, capSq });
       }
-      continue;
+    } else {
+      const reach = (squares, extra) => {
+        for (const t of squares) {
+          if (!st.board[t]) out.push({ from: i, to: t, ...extra });
+          else if (prey(t)) out.push({ from: i, to: t, capSq: t, ...extra });
+        }
+      };
+      reach(attacksFrom(st, i));
+      // Coroação Temporária: a torre ganha as diagonais, e o bispo as linhas retas
+      if (p.crown) reach(rays(st, i, p.type === 'r' ? DIAG : ORTHO), { crown: true });
     }
-    for (const t of attacksFrom(st, i)) {
-      const v = st.board[t];
-      if (!v) out.push({ from: i, to: t });
-      else if (v.color !== us && !isImmune(v)) out.push({ from: i, to: t, capSq: t });
-    }
-    if (p.type === 'k' && !p.hasMoved) {
+    if (p.type === 'k') {
+      if (p.hasMoved) continue;
       for (const side of ['k', 'q']) {
         const c = castle(st, us, side);
         if (c) out.push({ from: c.from, to: c.to, castle: side });
       }
+      continue; // o rei não usa portais
+    }
+    for (const { color, squares } of st.portals) {
+      if (color !== us || !squares.includes(i)) continue;
+      const t = squares.find((x) => x !== i);
+      const fits = isEmpty(st, t) && !(p.type === 'p' && onEdge(t));
+      if (fits && !out.some((m) => m.from === i && m.to === t)) out.push({ from: i, to: t, portal: true });
     }
   }
   return out;
 }
 
-/** Devolve o estado depois do lance, já com a vez passada. Não confere a legalidade. */
-export function play(st, m) {
-  const us = st.turn, board = st.board.slice();
-  const p = board[m.from];
-  let captured = st.captured;
-  if (m.capSq != null) {
-    const v = board[m.capSq];
-    captured = { ...captured, [v.color]: [...captured[v.color], v.type] };
-    board[m.capSq] = null;
-  }
+/** Move as peças, sem passar a vez. */
+function advance(st, m) {
+  const us = st.turn, fresh = { ...st, events: [] };
+  const after = m.capSq != null ? capture(fresh, m.capSq, m.from) : { ...fresh, board: st.board.slice() };
+  const { board } = after, p = board[m.from];
   board[m.from] = null;
-  board[m.to] = { ...p, type: m.promotion || p.type, hasMoved: true };
+  board[m.to] = m.promotion ? promoted(p, m.promotion) : { ...p, hasMoved: true };
   if (m.castle) {
     const base = us === 'w' ? 0 : 56;
     const [a, b] = m.castle === 'k' ? [base + 7, base + 5] : [base, base + 3];
     board[b] = { ...board[a], hasMoved: true };
     board[a] = null;
   }
-  return endTurn({
-    ...st, board, captured,
-    ep: m.double ?? null,
-    half: p.type === 'p' || m.capSq != null ? 0 : st.half + 1,
-  });
+  return { ...after, ep: m.double ?? null, half: p.type === 'p' || m.capSq != null ? 0 : st.half + 1 };
 }
 
 /** Fim do turno: quebra escudos, expira efeitos e passa a vez. */
 export function endTurn(st) {
   let board = st.board;
-  const set = (i, p) => { if (board === st.board) board = board.slice(); board[i] = p; };
   for (let i = 0; i < 64; i++) {
     const p = st.board[i];
-    if (!p || !(p.shield || p.trench || p.frozen)) continue;
+    if (!p || !TIMED.some((k) => p[k])) continue;
     const q = { ...p };
     // quem tem escudo e ataca o rei inimigo perde o escudo na hora
     if (q.shield && attacksFrom(st, i).includes(kingSq(st, other(p.color)))) delete q.shield;
-    for (const k of ['shield', 'trench', 'frozen']) if (q[k] <= st.turnNo) delete q[k];
-    set(i, q);
+    for (const k of TIMED) if (q[k] <= st.turnNo) delete q[k];
+    if (board === st.board) board = board.slice();
+    board[i] = q;
   }
-  return {
+  const next = {
     ...st, board,
-    walls: st.walls.length ? st.walls.filter((w) => w.until > st.turnNo) : st.walls,
     turn: other(st.turn),
     turnNo: st.turnNo + 1,
     full: st.full + (st.turn === 'b' ? 1 : 0),
     turnsDone: { ...st.turnsDone, [st.turn]: st.turnsDone[st.turn] + 1 },
     powerThisTurn: false,
   };
+  for (const k of LASTING) if (st[k].length) next[k] = st[k].filter((x) => x.until > st.turnNo);
+  if (next.guards.length) next.guards = next.guards.filter((g) => together(next, g));
+  return next;
 }
 
+/** Explode as bombas cujo prazo acabou no turno que terminou. Escudo e Trincheira salvam o peão. */
+export function explode(st) {
+  let next = st;
+  for (let i = 0; i < 64; i++) {
+    const p = st.board[i];
+    if (!p?.bomb || p.bomb >= st.turnNo) continue;
+    const safe = isImmune(p), board = next.board.slice(), { bomb, ...rest } = p;
+    board[i] = safe ? rest : null;
+    next = { ...next, board, events: [...next.events, { power: 'bomba', color: p.color, sq: i, safe }] };
+    if (!safe) next = { ...next, captured: fallen(next, p), half: 0 };
+  }
+  return next;
+}
+
+/** Devolve o estado depois do lance, já com a vez passada. Não confere a legalidade. */
+export const play = (st, m) => explode(endTurn(advance(st, m)));
+
+const thaw = (st) => ({ ...st, board: st.board.map((p) => (p?.frozen ? { ...p, frozen: undefined } : p)) });
+
 /**
- * Lances legais de quem está na vez. A segurança do rei é conferida DEPOIS de expirar
- * os efeitos: se a muralha some no fim deste turno, o rei não pode ficar exposto por ela.
+ * A segurança do rei é conferida DEPOIS de expirar os efeitos: se a muralha some no fim deste
+ * turno, o rei não pode ficar exposto por ela. Já a explosão de uma bomba pode abrir um xeque.
  */
-export function legalMoves(st, { from = null, first = false } = {}) {
+function strictMoves(st, { from = null, first = false } = {}) {
   const us = st.turn, them = other(us), out = [];
-  const froze = st.board.some((p) => p?.frozen && p.color === them);
+  const froze = st.powerThisTurn && st.lastPower[us] === 'congelar';
   for (const m of pseudoMoves(st, from)) {
-    const next = play(st, m);
-    if (inCheck(next, us)) continue;
-    // O Congelar não pode ser o motivo de o adversário ficar sem lances
-    if (froze && !hasMoves(next) && hasMoves(unfreeze(next))) continue;
+    const next = endTurn(advance(st, m));
+    // o lance que só uma dama faria (Coroação Temporária) não pode dar xeque
+    if (inCheck(next, us) || (m.crown && inCheck(next, them))) continue;
+    if (froze && freezes(explode(next))) continue;
     out.push(m);
     if (first) break;
   }
   return out;
 }
+/** Quem está na vez ficou sem lances só por causa de uma peça congelada? */
+const freezes = (st) => st.board.some((p) => p?.frozen && p.color === st.turn)
+  && !strictMoves(st, { first: true }).length && strictMoves(thaw(st), { first: true }).length > 0;
+
+/**
+ * Lances legais de quem está na vez. O gelo nunca é o motivo de alguém ficar sem lances: o
+ * Congelar não pode ser usado assim, e o gelo da Vingança, que vem sozinho, derrete.
+ */
+export function legalMoves(st, options) {
+  const list = strictMoves(st, options);
+  return list.length || !freezes(st) ? list : strictMoves(thaw(st), options);
+}
 export const hasMoves = (st) => legalMoves(st, { first: true }).length > 0;
-const unfreeze = (st) => ({ ...st, board: st.board.map((p) => (p?.frozen ? { ...p, frozen: undefined } : p)) });
 
 // ---------- fim de jogo ----------
-/** Identifica a posição para a regra de repetição (inclui efeitos e muralhas). */
+/** Identifica a posição para a regra de repetição (inclui os efeitos dos poderes). */
 export function positionKey(st) {
-  const b = st.board.map((p) => {
+  const b = st.board.map((p, i) => {
     if (!p) return '.';
-    const home = (p.type === 'p' && relRank(sqOf(st, p), p.color) === 2) || p.type === 'k' || p.type === 'r';
-    return (p.color === 'w' ? p.type.toUpperCase() : p.type) + (home && !p.hasMoved ? "'" : '') + (p.shield || '') + (p.trench || '') + (p.frozen || '');
+    const home = (p.type === 'p' && relRank(i, p.color) === 2) || p.type === 'k' || p.type === 'r';
+    return (p.color === 'w' ? p.type.toUpperCase() : p.type) + (home && !p.hasMoved ? "'" : '')
+      + (p.veteran ? 'v' : '') + [...TIMED, 'bomb'].map((k) => (p[k] ? k + p[k] : '')).join('');
   }).join('');
   const epUsable = st.ep != null && legalMoves(st).some((m) => m.to === st.ep && m.capSq !== m.to && m.capSq != null);
-  return `${b}${st.turn}${epUsable ? st.ep : ''}|${st.walls.map((w) => w.sq + ':' + w.until)}`;
+  return `${b}${st.turn}${epUsable ? st.ep : ''}|${LASTING.map((k) => (st[k].length ? JSON.stringify(st[k]) : ''))}`;
 }
-const sqOf = (st, p) => st.board.indexOf(p);
 
 function insufficientMaterial(st) {
   // Com um Renascimento ainda disponível, um peão pode voltar: a partida não está morta
@@ -264,11 +372,14 @@ export const toUci = (m) => sqName(m.from) + sqName(m.to) + (m.promotion || '');
 
 /** Notação do lance (ex.: Nf3, exd5, O-O, e8=Q+). */
 export function toSan(st, m) {
-  const p = st.board[m.from];
+  const p = st.board[m.from], letter = p.type === 'p' ? '' : p.type.toUpperCase();
+  const takes = m.capSq != null ? 'x' : '';
   let s;
   if (m.castle) s = m.castle === 'k' ? 'O-O' : 'O-O-O';
+  else if (m.portal) s = `${letter}${sqName(m.from)}→${sqName(m.to)}`;
+  else if (m.crown) s = letter + sqName(m.from) + takes + sqName(m.to);
   else if (p.type === 'p') {
-    s = (m.capSq != null ? sqName(m.from)[0] + 'x' : '') + sqName(m.to) + (m.promotion ? '=' + m.promotion.toUpperCase() : '');
+    s = (takes && sqName(m.from)[0] + takes) + sqName(m.to) + (m.promotion ? '=' + m.promotion.toUpperCase() : '');
   } else {
     const twins = legalMoves(st).filter((o) => o.to === m.to && o.from !== m.from && st.board[o.from].type === p.type);
     let dis = '';
@@ -277,7 +388,7 @@ export function toSan(st, m) {
       const sameRank = twins.some((o) => o.from >> 3 === m.from >> 3);
       dis = !sameFile ? sqName(m.from)[0] : !sameRank ? sqName(m.from)[1] : sqName(m.from);
     }
-    s = p.type.toUpperCase() + dis + (m.capSq != null ? 'x' : '') + sqName(m.to);
+    s = letter + dis + takes + sqName(m.to);
   }
   const next = play(st, m);
   if (inCheck(next)) s += hasMoves(next) ? '+' : '#';
@@ -306,36 +417,92 @@ export function toFen(st) {
 
 // ---------- o que o Stockfish enxerga ----------
 const WORTH = { p: 100, n: 300, b: 300 };
+/** Peão na 1ª ou na última fileira (só a Troca Real faz isso): o Stockfish não aceita. */
+const misplaced = (p, i) => p?.type === 'p' && onEdge(i);
+/** A bomba neste peão já é certa? Ele não chega à promoção a tempo, nem estará protegido na hora. */
+const doomed = (st, p, i) => !!p?.bomb && Math.max(p.shield ?? 0, p.trench ?? 0) <= p.bomb
+  && 8 - relRank(i, p.color) > ((p.bomb - st.turnNo) >> 1) + 1;
+
+/** O Stockfish entende sozinho os lances possíveis agora? Se não, ele precisa da engineView. */
+export function isPlain(st) {
+  const us = st.turn;
+  if (st.walls.length || st.guards.length) return false;
+  if (st.portals.some((o) => o.color === us && o.squares.some((i) => st.board[i]?.color === us))) return false;
+  const odd = (p, i) => p.shield || p.trench || p.frozen || p.crown || doomed(st, p, i) || misplaced(p, i)
+    || (p.veteran && p.color === us && st.board[step(i, 0, forward(us))]);
+  return !st.board.some((p, i) => p && odd(p, i)) && !inCheck(st, other(us))
+    && armyExcess(st.board, 'w') <= 0 && armyExcess(st.board, 'b') <= 0;
+}
+
+/**
+ * No próximo turno de quem NÃO está na vez, algum efeito vai mudar o que dá para fazer? Uma peça presa
+ * no gelo, um portal pronto para ser usado, um veterano com alguém na frente: o Stockfish não vê nada disso.
+ */
+export function lurks(st) {
+  const them = other(st.turn), at = (i) => st.board[i]?.color === them && st.board[i].type !== 'k';
+  const faces = (i) => { const v = st.board[step(i, 0, forward(them))]; return v?.color === st.turn && v.type !== 'k'; };
+  return st.board.some((p, i) => p?.color === them && (p.frozen > st.turnNo || (p.veteran && faces(i))))
+    || st.portals.some(({ color, squares: [a, b], until }) => color === them && until > st.turnNo
+      && ((at(a) && isEmpty(st, b)) || (at(b) && isEmpty(st, a))));
+}
 
 /**
  * O Stockfish só conhece xadrez normal e desliga se receber uma posição impossível.
  * Por isso mandamos a ele:
- *  - moves: a lista exata de lances permitidos agora, já sem peças congeladas,
+ *  - moves: a lista dos lances permitidos agora que ele também conhece, já sem peças congeladas,
  *    capturas de peças protegidas etc. (exact = true se ele já chegaria nessa lista sozinho);
- *  - fen: uma posição "traduzida". Ou a muralha some, ou vira uma peça qualquer, que bloqueia
- *    o caminho e que ninguém tem permissão de capturar (solid = preferir essa forma).
+ *  - fen: uma posição "traduzida". A muralha some, ou vira uma peça qualquer que bloqueia o caminho
+ *    e que ninguém tem permissão de capturar (solid = preferir essa forma). O peão que vai
+ *    explodir já conta como perdido, e o peão na 1ª fileira sai do tabuleiro ou vira outra peça.
  *    Testamos algumas traduções e ficamos com a que preserva mais lances;
- *  - bias: quanto somar à nota dele para descontar as peças inventadas ou retiradas.
+ *  - bias: quanto somar à nota dele para descontar as peças inventadas ou retiradas;
+ *  - odd: os lances legais que ele não conhece, ou cujo resultado erraria (pular pelo portal,
+ *    capturar uma peça com Guarda-Costas...). Esses precisam ser avaliados um por um.
  * fen = null quando nenhuma tradução serve.
  */
 export function engineView(st, { legal = legalMoves(st), solid = st.walls.some((w) => w.until > st.turnNo) } = {}) {
-  const us = st.turn, them = other(us), wanted = legal.map(toUci);
+  const us = st.turn, them = other(us);
+  const altered = (i) => { const p = st.board[i]; return p && (doomed(st, p, i) || misplaced(p, i) || guardOf(st, p)); };
+  const wanted = legal.filter((m) => !altered(m.from) && !(m.capSq != null && altered(m.capSq))).map(toUci);
 
-  let boards = [{ board: st.board, bias: 0 }];
+  /** Troca por outra peça (ou tira, com type = null) tudo que passar no teste. */
+  const recast = ({ board, bias }, test, type) => {
+    let count = 0;
+    const next = board.map((p, i) => {
+      if (!p || !test(p, i)) return p;
+      count += p.color === us ? 1 : -1;
+      return type && { ...p, type };
+    });
+    return { board: next, bias, count };
+  };
+  let views = [{ board: st.board, bias: 0 }];
+  const lost = (p, i) => doomed(st, p, i);
+  if (st.board.some(lost)) {
+    const gone = recast(views[0], lost, null);
+    views = [gone, { board: st.board, bias: -gone.count * WORTH.p }];
+  }
+  if (st.board.some(misplaced)) {
+    views = views.flatMap((v) => [null, 'n', 'b'].map((type) => {
+      const { board, count } = recast(v, misplaced, type);
+      return { board, bias: v.bias + count * (WORTH.p - (type ? WORTH[type] : 0)) };
+    }));
+  }
   if (st.walls.length) {
-    const blocked = [us, them].flatMap((color) => ['p', 'n', 'b'].map((type) => {
-      const board = st.board.slice();
-      for (const w of st.walls) board[w.sq] = { id: -1, type, color, hasMoved: true };
-      return { board, bias: (color === us ? -1 : 1) * WORTH[type] * st.walls.length };
-    })).filter(({ board }) => !board.some((p, i) => p?.type === 'p' && (i < 8 || i > 55)));
-    boards = solid ? [...blocked, ...boards] : [...boards, ...blocked];
+    views = views.flatMap((v) => {
+      const blocked = [us, them].flatMap((color) => ['p', 'n', 'b'].map((type) => {
+        const board = v.board.slice();
+        for (const w of st.walls) board[w.sq] = { id: -1, type, color, hasMoved: true };
+        return { board, bias: v.bias + (color === us ? -1 : 1) * WORTH[type] * st.walls.length };
+      })).filter(({ board }) => !board.some(misplaced));
+      return solid ? [...blocked, v] : [v, ...blocked];
+    });
   }
 
   let best = { fen: null, moves: [], bias: 0, exact: false };
-  for (const { board, bias } of boards.flatMap((b) => withinPieceLimit(b, us))) {
+  for (const { board, bias } of views.flatMap((v) => withinPieceLimit(v, us))) {
     const c = {
-      ...st, walls: [],
-      board: board.map((p) => (p ? { ...p, shield: undefined, trench: undefined, frozen: undefined } : p)),
+      ...st, ...NO_EFFECTS,
+      board: board.map((p) => p && { id: p.id, type: p.type, color: p.color, hasMoved: p.hasMoved }),
     };
     if (inCheck(c, them)) continue;
     const known = new Set(legalMoves(c).map(toUci));
@@ -343,7 +510,8 @@ export function engineView(st, { legal = legalMoves(st), solid = st.walls.some((
     if (moves.length > best.moves.length) best = { fen: toFen(c), moves, bias, exact: moves.length === known.size };
     if (best.moves.length === wanted.length) break;
   }
-  return best;
+  const seen = new Set(best.moves);
+  return { ...best, odd: legal.filter((m) => !seen.has(toUci(m))) };
 }
 
 /** Quantas peças um lado tem além do que o Stockfish aceita (ex.: 8 peões e 3 bispos). */
@@ -354,8 +522,8 @@ export function armyExcess(board, color) {
 }
 
 /**
- * Se um exército passar do limite (acontece com a Metamorfose), devolve versões sem os peões
- * que sobram, começando pelos menos importantes (mais atrás e mais perto da borda).
+ * Se um exército passar do limite (acontece com a Metamorfose e a Divisão), devolve versões sem os
+ * peões que sobram, começando pelos menos importantes (mais atrás e mais perto da borda).
  */
 function withinPieceLimit(view, us) {
   let options = [view];
