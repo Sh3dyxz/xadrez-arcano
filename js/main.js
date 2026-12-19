@@ -7,11 +7,13 @@ import { powerStatus, lockedTurns, LOCKED_TURNS } from './power-rules.js';
 import { EFFECTS, getEffect, effectOf } from './effects.js';
 import { pick, turnsLeft, picksNext } from './draft.js';
 import { findPower, findMove, closeTurn } from './turns.js';
-import { CODE_LENGTH, newCode, cleanCode } from './rooms.js';
+import { CODE_LENGTH, cleanCode } from './rooms.js';
+import { Link } from './net.js';
+import { fairKit, judge, stateFor, turnFor } from './online.js';
 import { Clock, TIMES, clockText, turnBudget } from './clock.js';
 import { pickBotKit } from './power-values.js';
 import {
-  newGame, legalMoves, play, toSan, inCheck, kingSq, gameResult, canStillMate, sqName, sqIdx, other, onEdge, DRAFT_TURNS, ICE_TURNS,
+  newGame, legalMoves, play, toSan, toUci, inCheck, kingSq, gameResult, canStillMate, sqName, sqIdx, other, onEdge, DRAFT_TURNS, ICE_TURNS,
 } from './rules.js';
 import { sfx, setSound } from './sound.js';
 import { load, store } from './store.js';
@@ -68,11 +70,13 @@ const parent = { play: 'menu', setup: 'play', match: 'setup', local: 'play', onl
 /** O que cada tela precisa desenhar quando aparece. */
 const onShow = {
   menu: () => renderMenu(), setup: () => renderLevels(), match: () => renderMatchSetup(),
-  local: () => openLocal(), online: () => openOnline(), room: () => renderRoom(), inventory: () => inventory.open(),
+  local: () => openLocal(), online: () => openOnline(), room: () => setReady(false), inventory: () => inventory.open(),
 };
 const currentScreen = () => $('.screen.is-active').dataset.screen;
 function show(name) {
   $('#toast').classList.remove('on'); // um aviso vale só para a tela em que apareceu
+  if (!['room', 'game', 'inventory'].includes(name)) closeRoom(); // sair dessas telas é sair da sala
+  else if (name === 'inventory' && room.link) setReady(false); // quem vai trocar os poderes ainda não está pronto
   if (name === 'inventory') parent.inventory = ['match', 'room'].includes(currentScreen()) ? currentScreen() : 'menu';
   $$('.screen').forEach((s) => s.classList.toggle('is-active', s.dataset.screen === name));
   document.body.classList.toggle('in-game', name === 'game');
@@ -437,46 +441,244 @@ $('#local-swap').addEventListener('click', () => {
 });
 
 // ---------------- Multiplayer: criar uma sala ou entrar numa ----------------
-// Só as telas: as salas ainda não estão ligadas à internet (ver rooms.js).
-const room = { code: '' };
+/** A sala em que você está. Quem a criou escolhe as regras e é o juiz da partida; o outro é o convidado. */
+const room = {
+  link: null,    // a ligação com o outro navegador (ver net.js); null = fora de qualquer sala
+  ask: 0,        // muda a cada tentativa de criar ou entrar: a resposta de uma abandonada não vale
+  friend: null,  // quem está do outro lado: { name, ready, kit, at }. at: 'room' ou 'match' (ainda vendo a partida)
+  ready: false,  // você quer começar? Na sala é o "Estou pronto"; no fim da partida, a "Revanche"
+  rules: null,   // só para o convidado: { mode, minutes, color } que o dono da sala escolheu
+  match: 0,      // qual partida é esta, para o convidado reconhecê-la quando volta de uma queda
+};
+const friendName = () => room.friend?.name || 'Seu amigo';
 const codeTiles = (code) => Array.from({ length: CODE_LENGTH }, (_, i) => `<i class="${i === code.length ? 'is-next' : ''}">${code[i] ?? ''}</i>`).join('');
 
+const NET_TEXT = {
+  server: /claude/i.test(location.hostname) ? 'As salas não funcionam nesta cópia do jogo, dentro do Claude. Abra o jogo no site dele.'
+    : 'Não deu para falar com o servidor das salas. Confira sua internet e tente de novo.',
+  missing: 'Não achei essa sala. Confira o código, e se seu amigo ainda está com ela aberta.',
+  blocked: 'Os dois aparelhos não conseguiram se conectar. Tente outra rede em um deles, como trocar o 4G pelo Wi-Fi.',
+  full: 'Essa sala já tem dois jogadores.',
+  old: 'Vocês estão com versões diferentes do jogo. Recarreguem a página, os dois, e tentem de novo.',
+  browser: 'Este navegador não consegue jogar pela internet. Tente com o Chrome, o Edge, o Firefox ou o Safari atualizado.',
+};
 function openOnline() {
-  room.code = ''; // voltar da sala fecha a sala
   $('#join-code').value = '';
-  renderJoin();
+  renderOnline();
 }
-function renderJoin(note = '') {
+/** note: { new: texto } ou { join: texto }, embaixo de "Criar sala" ou de "Entrar"; busy: esperando a resposta. */
+function renderOnline(note = {}, busy = false) {
   const code = $('#join-code').value;
   $('#join-tiles').innerHTML = codeTiles(code);
-  $('#form-join .cta').disabled = code.length < CODE_LENGTH;
-  $('#join-note').textContent = note;
+  $('#form-join .cta').disabled = busy || code.length < CODE_LENGTH;
+  $('#room-new').disabled = busy;
+  $('#new-note').textContent = note.new ?? '';
+  $('#join-note').textContent = note.join ?? '';
 }
-$('#join-code').addEventListener('input', (e) => { e.target.value = cleanCode(e.target.value); renderJoin(); });
-$('#form-join').addEventListener('submit', (e) => {
-  e.preventDefault();
-  sfx.click();
-  renderJoin(`Ainda não dá para entrar na sala ${$('#join-code').value}. As salas vão abrir quando o jogo estiver ligado à internet.`);
-});
-$('#room-new').addEventListener('click', async () => {
+/** Cria uma sala ou entra numa. where: 'new' ou 'join'; connect: abre a ligação. */
+async function enterRoom(where, waiting, connect) {
   sfx.click();
   if (save.name === null && !(await askName())) return;
-  room.code = newCode();
-  show('room');
-});
-
-bindPicks($('#screen-room'), save, renderRoom);
-function renderRoom() {
-  drawPicks($('#screen-room'), save);
-  $('#room-code').innerHTML = codeTiles(room.code);
-  $('#room-code').setAttribute('aria-label', `Código da sala: ${[...room.code].join(' ')}`);
-  $('#room-you').textContent = yourName();
-  $('#room-loadout').innerHTML = miniLoadout();
+  const ask = ++room.ask;
+  renderOnline({ [where]: waiting }, true);
+  try {
+    const link = await connect();
+    if (ask !== room.ask) { link.close(); return; } // a pessoa já desistiu
+    room.link = link;
+    show('room');
+  } catch (e) {
+    if (ask === room.ask) renderOnline({ [where]: NET_TEXT[e.kind] ?? NET_TEXT.server });
+  }
 }
+$('#join-code').addEventListener('input', (e) => { e.target.value = cleanCode(e.target.value); room.ask++; renderOnline(); });
+$('#form-join').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const code = $('#join-code').value;
+  if (code.length === CODE_LENGTH) enterRoom('join', `Procurando a sala ${code}…`, () => Link.join(code, onLink));
+});
+$('#room-new').addEventListener('click', () => enterRoom('new', 'Criando a sala…', () => Link.create(onLink)));
+
+function closeRoom() {
+  room.ask++;
+  room.link?.close();
+  Object.assign(room, { link: null, friend: null, ready: false, rules: null });
+  roomNews();
+}
+/** Alguma coisa mudou na sala: redesenha o que estiver à vista. */
+function roomNews() {
+  renderNet();
+  keepAwake();
+  if (currentScreen() === 'room') renderRoom();
+  if (game.online) renderAgain();
+}
+/** Conta ao outro lado como você está. Os seus poderes só vão quando você fica pronto. reset: as regras mudaram. */
+function tellRoom(reset = false) {
+  const { link, ready } = room, me = { name: save.name ?? '', ready, at: currentScreen() === 'game' ? 'match' : 'room' };
+  const { mode, minutes, color } = save;
+  if (link?.hosting) link.send({ t: 'room', ...me, reset, rules: { mode, minutes, color: color === 'random' ? color : other(color) } });
+  else link?.send({ t: 'me', ...me, kit: ready ? save.loadout : [] });
+}
+function setReady(on) {
+  room.ready = on;
+  tellRoom();
+  roomNews();
+  startIfReady();
+}
+function startIfReady() {
+  if (room.link?.hosting && room.link.up && room.ready && room.friend?.ready) startOnline(true);
+}
+
+// O dono mudou uma regra: o convidado precisa concordar de novo
+bindPicks($('#screen-room'), save, () => {
+  if (room.friend) room.friend.ready = false;
+  tellRoom(true);
+  renderRoom();
+});
+const kingArt = (color) => (color === 'random' ? PICKS.color[1].small.replace(/<\/span>.*/, '</span>') : `<img src="${pieceUrl(color, 'k')}" alt="">`);
+function drawSeat(el, color, who, how, empty = false) {
+  el.classList.toggle('is-empty', empty);
+  el.querySelector('i').innerHTML = kingArt(color);
+  el.querySelector('.seat__name').textContent = who; // escrito pela pessoa: nunca como HTML
+  el.querySelector('small').textContent = how;
+}
+function renderRoom() {
+  const { link, friend, ready } = room, screen = $('#screen-room');
+  if (!link) return;
+  const { hosting, up, code } = link, rules = hosting ? save : room.rules ?? { mode: 'classic', minutes: 0, color: 'random' }, name = friendName();
+  drawPicks(screen, rules);
+  for (const b of screen.querySelectorAll('[data-pick] button')) b.disabled = !hosting;
+  $('#room-title').textContent = hosting ? 'Sua sala' : `Sala de ${name}`;
+  $('#room-lead').textContent = hosting ? 'Mande este código para o seu amigo:' : 'Você entrou na sala:';
+  $('#room-code').innerHTML = codeTiles(code);
+  $('#room-code').setAttribute('aria-label', `Código da sala: ${[...code].join(' ')}`);
+  $('#room-copy').hidden = !hosting;
+  $('#room-loadout').innerHTML = miniLoadout();
+
+  const theirs = rules.color === 'random' ? 'random' : other(rules.color);
+  drawSeat($('#seat-you'), rules.color, yourName(), hosting ? 'Na sala' : ready ? 'Pronto' : 'Escolhendo os poderes');
+  drawSeat($('#seat-friend'), theirs, name, !friend ? 'Esperando entrar' : !up ? 'Sem conexão' : friend.ready ? 'Pronto'
+    : friend.at === 'match' ? 'Vendo a última partida' : hosting ? 'Escolhendo os poderes' : 'Na sala', !friend);
+
+  $('#room-note').textContent = !hosting ? (ready ? `Esperando ${name} começar a partida.` : 'Confira as regras e os seus poderes, e avise quando estiver tudo certo.')
+    : !friend ? 'Deixe esta tela aberta: a sala existe enquanto ela estiver aqui.'
+      : friend.ready ? 'Tudo certo dos dois lados. É só começar.'
+        : friend.at === 'match' ? `${name} ainda está vendo a última partida.` : `${name} entrou e ainda está se preparando.`;
+  const go = $('#room-start');
+  go.textContent = hosting ? 'Começar partida' : ready ? 'Mudar os poderes' : 'Estou pronto';
+  go.disabled = !up || (hosting ? !friend?.ready : !room.rules);
+}
+$('#room-start').addEventListener('click', () => {
+  if (!room.link?.hosting) { if (room.ready) sfx.click(); else sfx.power(); setReady(!room.ready); } else if (room.friend?.ready) startOnline(false);
+});
 $('#room-copy').addEventListener('click', async () => {
   sfx.click();
-  try { await navigator.clipboard.writeText(room.code); toast('Código copiado.'); } catch { toast(`Não deu para copiar. O código é ${room.code}.`); }
+  const { code } = room.link;
+  try { await navigator.clipboard.writeText(code); toast('Código copiado.'); } catch { toast(`Não deu para copiar. O código é ${code}.`); }
 });
+
+// ---------------- Multiplayer: a ligação com o outro navegador ----------------
+const readFriend = ({ name, ready, at }) => ({ name: tidyName(String(name ?? '')), ready: ready === true, at: at === 'match' ? 'match' : 'room' });
+/** O que o convidado pode dizer ao dono da sala. Nada disto é aceito sem conferir. */
+const FROM_GUEST = {
+  me(m) {
+    const fresh = !room.friend, kit = fairKit(m.kit) ? m.kit : null, friend = readFriend(m);
+    room.friend = { ...friend, kit, ready: friend.ready && !!kit };
+    if (fresh) { tellRoom(); sfx.power(); if (currentScreen() !== 'room') toast(`${friendName()} entrou na sala.`); }
+    heardReady();
+  },
+  ask: (m) => judgeFriend(m),
+  resign: () => cutMatch(game.player, 'resign'),
+  draw: (m) => heardDraw(m),
+};
+/** O que o dono da sala conta ao convidado. */
+const FROM_HOST = {
+  room(m) {
+    const { mode, minutes, color } = m.rules;
+    room.friend = readFriend(m);
+    room.rules = { mode: MODES[mode] ? mode : 'classic', minutes: TIMES.includes(minutes) ? minutes : 0, color: SIDE_NAME[color] ? color : 'random' };
+    if (m.reset && room.ready) {
+      room.ready = false;
+      tellRoom();
+      toast('As regras mudaram. Confira e avise de novo que está tudo certo.', 4000);
+    }
+    heardReady();
+  },
+  match: (m) => takeMatch(m),
+  sync: (m) => takeSync(m),
+  over(m) {
+    if (!game.online || game.over) return;
+    while (closeTop());
+    endOnline(m.winner, m.why, m.by);
+    refresh();
+  },
+  draw: (m) => heardDraw(m),
+};
+/** O que a ligação avisa (ver Link em net.js). */
+const onLink = {
+  playing: () => !!game.online && !game.over,
+  up(again) {
+    if (!again) return; // alguém novo: ele ainda vai se apresentar
+    tellRoom();
+    if (game.online) {
+      if (game.online.host) tellMatch();
+      refresh();
+      syncClock();
+    }
+    roomNews();
+    toast('A conexão voltou.');
+  },
+  data(msg) {
+    const act = (room.link?.hosting ? FROM_GUEST : FROM_HOST)[msg.t];
+    try { act?.(msg); } catch (e) { console.error('Recado que não deu para entender:', msg.t, e); }
+  },
+  down() {
+    if (onLink.playing()) {
+      if (draft.view === 'wait') draft.key = null; // as cartas que iam aparecer esperam a volta
+      refresh();
+      syncClock();
+    }
+    roomNews();
+  },
+  end(why) {
+    const name = friendName(), guest = !room.link?.hosting, screen = currentScreen();
+    if (onLink.playing()) cutMatch(why === 'left' ? game.player : null, why);
+    if (guest) closeRoom();
+    else { Object.assign(room, { friend: null, ready: false }); roomNews(); }
+    const text = why === 'left' ? `${name} ${guest ? 'fechou a sala' : 'saiu da sala'}.` : `A conexão com ${name} caiu e não voltou.`;
+    if (guest && screen === 'room') { show('online'); renderOnline({ join: text }); }
+    else if (guest && screen === 'inventory') { parent.inventory = 'online'; toast(text); }
+    else if (screen !== 'game') toast(text);
+  },
+};
+/** O outro lado disse se quer começar: a sala mostra, e no fim da partida aparece o pedido de revanche. */
+function heardReady() {
+  const result = $('#modal-result');
+  roomNews();
+  if (room.friend.ready && !room.ready && game.online?.shown && currentScreen() === 'game' && result.hidden) { result.hidden = false; sfx.click(); }
+  startIfReady();
+}
+
+let netTimer = 0;
+/** A faixa no alto da tela enquanto a ligação está caída, com o tempo que falta para desistir. */
+function renderNet() {
+  const { link } = room, down = link?.state === 'down';
+  clearTimeout(netTimer);
+  $('#net').hidden = !down;
+  if (!down) return;
+  const text = navigator.onLine === false ? 'Você ficou sem internet. Tentando voltar…' : `A conexão com ${friendName()} caiu. Tentando de novo…`;
+  if ($('#net-text').textContent !== text) $('#net-text').textContent = text;
+  $('#net-left').textContent = `${Math.max(0, Math.ceil((link.deadline - Date.now()) / 1000))} s`;
+  netTimer = setTimeout(renderNet, 500);
+}
+
+let awake = null;
+/** Dentro de uma sala a tela do celular não apaga sozinha: apagada, ela derruba a ligação. */
+function keepAwake() {
+  if (!room.link) { awake?.then((lock) => lock?.release()); awake = null; return; }
+  if (document.hidden || awake) return;
+  awake = navigator.wakeLock?.request('screen').then((lock) => { lock.addEventListener('release', () => { awake = null; }); return lock; }, () => { awake = null; }) ?? null;
+}
+document.addEventListener('visibilitychange', keepAwake);
 
 // ---------------- Opções ----------------
 const THEMES = [
@@ -553,8 +755,12 @@ function confirmBox(title, text, { danger = true } = {}) {
 const bot = new Bot();
 const game = {
   token: 0,            // muda a cada partida nova; respostas antigas do bot são ignoradas
-  local: false,        // duas pessoas no mesmo aparelho? Se não, é contra o bot
-  level: getLevel(save.level), // o nível do bot; null na partida local
+  local: false,        // duas pessoas no mesmo aparelho?
+  // partida com um amigo pela internet; null nas outras. host: este navegador é o juiz? waiting: o pedido do convidado
+  // ainda não teve resposta; draw: quem pediu empate ('mine', 'theirs'); dealing: o outro está recebendo as cartas do
+  // Draft; result: como acabou; shown: o resultado já apareceu
+  online: null,
+  level: getLevel(save.level), // o nível do bot; null nas partidas entre duas pessoas
   sides: null,         // quem joga de cada lado: { w, b }, cada um { name, sub, avatar, bot }
   player: 'w',         // quem está na parte de baixo da tela: você ou, na partida local, quem está na vez
   over: true,
@@ -571,10 +777,10 @@ const game = {
   viewPly: null,       // null = posição atual; número = revendo o tabuleiro depois daquele lance
 };
 /** Como os textos chamam quem joga contra você: "o bot" ou "o adversário". */
-const rival = () => (game.local ? 'adversário' : 'bot');
+const rival = () => (game.local || game.online ? 'adversário' : 'bot');
 /** Na partida local os dois veem a mesma tela: o segredo de um só aparece enquanto é a vez dele. */
 const canSee = (color, st = game.state) => color === game.player && (!game.local || st.turn === color);
-const myTurn = () => !game.over && !game.thinking && game.state.turn === game.player;
+const myTurn = () => !game.over && !game.thinking && game.state.turn === game.player && (!game.online || (!!room.link?.up && !game.online.waiting));
 /** Modo Draft: você precisa escolher um poder antes de jogar? */
 const choosing = () => myTurn() && !!game.state.offer?.ids.length;
 
@@ -754,6 +960,28 @@ function startLocal() {
   }, () => duel({ you: fighterOf(state, 'w'), foe: fighterOf(state, 'b'), mode, label: matchLabel(mode, minutes) }));
 }
 
+/** Partida pela internet, começada pelo dono da sala. again: é uma revanche, e os lados se invertem. */
+function startOnline(again) {
+  const { mode, minutes } = save, { friend } = room;
+  const player = again && game.online ? other(game.player) : save.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : save.color;
+  room.match = Date.now();
+  openOnlineMatch(player, freshState(mode, { [player]: save.loadout, [other(player)]: friend.kit }), minutes);
+  tellMatch();
+}
+/** O mesmo para os dois lados. intro: com a tela de batalha. */
+function openOnlineMatch(player, state, minutes, intro = true) {
+  const foe = other(player), mode = modeOf(state);
+  const side = (color, name) => ({ name, sub: SIDE_NAME[color], avatar: pieceUrl(color, 'k') });
+  room.ready = room.friend.ready = false;
+  room.friend.at = 'match';
+  $('#modal-effects').hidden = true;
+  openMatch({
+    local: false, level: null, player, state, clock: minutes ? new Clock(minutes) : null,
+    online: { host: room.link.hosting, waiting: false, draw: null, dealing: false, result: null, shown: false },
+    sides: { [player]: side(player, yourName()), [foe]: side(foe, friendName()) },
+  }, async () => { if (intro) await duel({ you: fighterOf(state, player), foe: fighterOf(state, foe), mode, label: matchLabel(mode, minutes) }); });
+}
+
 /** As duas barras: em cima quem joga contra, embaixo você ou, na partida local, quem está na vez. */
 function renderSides() {
   for (const [at, color] of [['foe', other(game.player)], ['you', game.player]]) {
@@ -767,7 +995,7 @@ function renderSides() {
 
 /** Abre a tela de partida. intro: a tela de batalha, que avisa quando a partida pode começar. */
 async function openMatch(match, intro) {
-  Object.assign(game, match, {
+  Object.assign(game, { online: null }, match, {
     over: false, thinking: false, targeting: null, viewPly: null, fallen: null, mark: null, freePower: null, lastPower: null,
     history: [{ state: match.state, mark: null }],
   });
@@ -775,6 +1003,7 @@ async function openMatch(match, intro) {
   $('#thinking').classList.remove('on');
   $('#modal-result').hidden = true;
   document.body.classList.toggle('is-local', game.local);
+  document.body.classList.toggle('is-online', !!game.online);
 
   board.setPosition([]); // limpa para as peças "nascerem"
   board.setOrientation(player);
@@ -792,7 +1021,7 @@ async function openMatch(match, intro) {
     board.enter();
     if (state.draft) toast(`A primeira escolha de poder vem depois do ${DRAFT_TURNS}º lance de cada lado.`, 4500);
   });
-  if (game.local) return;
+  if (game.local || game.online) return;
 
   try {
     await bot.prepare(level, state.chaos || state.draft || state.powers[other(player)].length > 0);
@@ -819,9 +1048,10 @@ function engineFailed() {
 let clockTimer = null;
 const warned = new Set(); // as cores que já ouviram o aviso de pouco tempo
 function syncClock() {
-  const { clock, state, player } = game;
-  const on = !!clock && !game.over && !document.hidden && game.history.length > 2
-    && (state.turn === player || game.thinking) // o do bot espera o Stockfish carregar, e na partida local o tabuleiro virar
+  const { clock, state, player, online } = game;
+  const on = !!clock && !game.over && game.history.length > 2
+    && (online ? room.link?.up && !online.dealing // pela internet ele anda mesmo com a página escondida, e só para se a ligação cair
+      : !document.hidden && (state.turn === player || game.thinking)) // o do bot espera o Stockfish carregar, e na partida local o tabuleiro virar
     && !(draft.hold && choosing()); // o seu espera as cartas do Draft chegarem
   clock?.run(on ? state.turn : null);
   clearInterval(clockTimer);
@@ -846,9 +1076,10 @@ function tick() {
 }
 /** Acabou o tempo de quem está na vez? Se sim, encerra a partida. */
 function outOfTime() {
-  const { clock, state, player } = game;
-  if (game.over || !clock || clock.read(state.turn) > 0) return false;
+  const { clock, state, player, online } = game;
+  if (game.over || !clock || clock.read(state.turn) > 0 || online?.host === false) return false; // o convidado espera o juiz dizer
   const loser = state.turn, mine = loser === player, winner = other(loser), fair = canStillMate(state, winner); // regra da FIDE
+  if (online) { cutMatch(fair ? winner : null, fair ? 'time' : 'latedraw'); return true; }
   while (closeTop()); // uma escolha que ficou aberta não vale mais
   if (game.thinking) bot.stop();
   setThinking(false);
@@ -864,16 +1095,29 @@ document.addEventListener('visibilitychange', syncClock);
 
 // ---------------- Lances ----------------
 /** Registra o fim de um turno (lance normal ou poder que gasta turno). */
-function commitTurn(state, { mark, label, power = null, note = '', veiled = note, capture = false }) {
+function commitTurn(state, { mark, label, power = null, note = '', veiled = note, capture = false, used = null }) {
   if (outOfTime()) return;
   const by = game.state.turn;
   state = closeTurn(state, game.history.map((h) => h.state));
-  const news = happenings(state), boom = news.some((n) => n.boom), luck = news.find((n) => n.effect)?.effect;
   game.state = state;
   game.mark = mark;
   game.freePower = null;
   if (game.lastPower?.color !== by) game.lastPower = null; // o poder do outro lado já teve resposta
-  game.history.push({ state, by, mark, label, power, note, veiled, capture: capture || boom });
+  game.history.push({ state, by, mark, label, power, note, veiled, capture: capture || happenings(state).some((n) => n.boom) });
+  showTurn(game.history.at(-1));
+  tellFriend({ turn: true, power: used, by });
+  checkGameOver();
+  if (!game.local || game.over) tellNews(); // na partida local, quem precisa saber é quem joga agora: passBoard conta
+  syncClock();
+}
+/** Mostra o turno que acabou de entrar no histórico: as peças, os sinais nas casas e o som. */
+function showTurn({ state, by, power, capture }) {
+  const news = happenings(state), boom = news.some((n) => n.boom), luck = news.find((n) => n.effect)?.effect, { online } = game;
+  if (online) {
+    if (online.draw && (online.draw === 'theirs') === (by === game.player)) online.draw = null; // jogar é recusar o empate
+    online.dealing = !!state.offer?.ids.length && state.turn !== game.player;
+    if (online.dealing) setTimeout(() => { if (game.state === state) { online.dealing = false; syncClock(); } }, dealWait(state) + 820);
+  }
   refresh();
   stopExplaining();
   for (const { square, boom: burst, effect } of news) {
@@ -888,9 +1132,6 @@ function commitTurn(state, { mark, label, power = null, note = '', veiled = note
   else if (power && !getPower(power).free) sfx.power();
   else sfx.move();
   if (luck) sfx.luck(luck.good);
-  checkGameOver();
-  if (!game.local || game.over) tellNews(); // na partida local, quem precisa saber é quem joga agora: passBoard conta
-  syncClock();
 }
 /** Um aviso com o que aconteceu sozinho no último turno. O que a sorte deu aparece escrito em cima da peça. */
 function tellNews() {
@@ -900,7 +1141,7 @@ function tellNews() {
 
 /** O turno passou para o outro lado: o bot pensa ou, na partida local, o tabuleiro vira para quem joga agora. */
 function nextPlayer() {
-  if (game.over) return;
+  if (game.over || game.online) return; // pela internet, o próximo turno chega quando o outro jogar
   if (game.local) passBoard(); else botTurn();
 }
 async function passBoard() {
@@ -925,8 +1166,9 @@ const isShe = (type) => type === 'r' || type === 'q';
 const whose = (type, mine) => (mine ? `${isShe(type) ? 'Sua' : 'Seu'} ${PIECE_NAME[type]}` : `${isShe(type) ? 'A' : 'O'} ${PIECE_NAME[type]} do ${rival()}`);
 /** O que a sorte deu no modo Chaos. Da Vingança do outro lado só se sabe que existe, não em que peça. */
 function luckNews(st, { effect: id, color, sq }) {
-  const effect = getEffect(id), mine = color === game.player, { type } = st.board[sq];
+  const effect = getEffect(id), mine = color === game.player;
   if (id === 'vengeance' && !canSee(color)) return { text: `Uma peça ${mine ? 'sua' : `do ${rival()}`} ganhou Vingança secreta.`, square: null, effect };
+  const { type } = st.board[sq];
   return { text: `${whose(type, mine)} ${mine ? 'de' : 'em'} ${sqName(sq)} ${effect.got.replace('@', isShe(type) ? 'a' : 'o')}.`, square: sqName(sq), effect };
 }
 /** Alguém usou um portal no turno que acabou de terminar? */
@@ -982,7 +1224,8 @@ async function playerMove(from, to) {
     if (token !== game.token) return;
     move = options.find((m) => m.promotion === type);
   }
-  if (!move) { refresh(); return; }
+  if (!move || (game.online && !myTurn())) { refresh(); return; } // a partida pode ter mudado enquanto a promoção era escolhida
+  if (game.online?.host === false) { previewMove(move); askHost({ uci: toUci(move) }); return; }
   commitMove(move);
   nextPlayer();
 }
@@ -1042,11 +1285,174 @@ function benefit({ gain, before, after }) {
 
 function announcePower(id, path) {
   const p = getPower(id);
-  callOut('foe', p, 'O bot usou');
+  callOut('foe', p, `O ${rival()} usou`);
   if (!p.secret) board.pulse(path.filter((x) => typeof x === 'number').map(sqName));
 }
 
+// ---------------- Partida pela internet ----------------
+// O dono da sala joga como nas outras partidas, e a cada mudança conta ao convidado como ficou (tellFriend).
+// O convidado só pede (askHost): a partida dele anda quando a resposta chega (takeSync).
+
+/** A posição como o convidado pode vê-la. */
+function positionFor(you) {
+  const { state, mark, freePower, lastPower, clock } = game;
+  const free = freePower && { ...freePower, note: state.turn === you ? freePower.note : freePower.veiled };
+  return { state: stateFor(state, you), mark, freePower: free, lastPower, clock: clock && { w: clock.read('w'), b: clock.read('b') } };
+}
+/** O que aconteceu, para o outro lado mostrar do jeito dele: { turn, pick, power: { id, path }, by, no }. */
+function tellFriend({ power = null, ...act }) {
+  if (!game.online?.host) return;
+  const you = other(game.player), shown = power && act.by !== you && getPower(power.id).secret ? { ...power, path: [] } : power;
+  room.link?.send({ t: 'sync', act: { ...act, power: shown }, turn: act.turn ? turnFor(game.history.at(-1), you) : null, ...positionFor(you) });
+}
+/** A partida inteira: no começo dela, e quando o convidado volta de uma queda. */
+function tellMatch() {
+  const you = other(game.player), { history, clock, online } = game;
+  room.link.send({ t: 'match', match: room.match, you, minutes: clock?.minutes ?? 0, turns: history.map((h) => turnFor(h, you)), over: online.result, ...positionFor(you) });
+}
+
+/** O convidado pediu alguma coisa: o juiz confere, faz valer e conta o resultado. */
+function judgeFriend(ask) {
+  const { online, state } = game, foe = other(game.player);
+  if (!online || game.over || outOfTime()) return;
+  if (duelOpen()) skipDuel(); // ele já está jogando
+  const done = ask.n === state.turnNo ? judge(state, foe, ask) : null;
+  if (!done) { tellFriend({ no: true }); return; }
+  if (done.pick) {
+    game.state = pick(state, done.pick);
+    online.dealing = false;
+    refresh();
+    syncClock();
+    callOut('foe', getPower(done.pick), 'O adversário escolheu');
+    tellFriend({ pick: done.pick, by: foe });
+  } else if (done.action) {
+    announcePower(ask.power.id, done.action.path);
+    applyPower(ask.power.id, done.action);
+  } else commitMove(done.move);
+}
+
+/** O convidado pede, e fica parado até a resposta. ask: { power: { id, path } } ou { uci } */
+function askHost(ask) {
+  game.online.waiting = true;
+  room.link.send({ t: 'ask', n: game.state.turnNo, ...ask });
+  renderStatus();
+  renderPowerBar();
+}
+/** A peça já fica na casa nova enquanto a resposta não vem. O resto (torre do roque, portal) vem com ela. */
+function previewMove({ from, to, capSq }) {
+  const squares = game.state.board.slice();
+  if (capSq != null) squares[capSq] = null;
+  squares[to] = squares[from];
+  squares[from] = null;
+  drawState({ ...game.state, board: squares, events: [] }, { from, to });
+}
+function takePosition({ state, mark, freePower, lastPower, clock }) {
+  Object.assign(game, { state, mark, freePower, lastPower });
+  if (clock && game.clock) game.clock = new Clock(game.clock.minutes, clock);
+  game.online.waiting = false;
+}
+function takeMatch(m) {
+  const known = !!game.online && room.match === m.match, started = m.turns.length > 1;
+  if (!known) { room.match = m.match; openOnlineMatch(m.you, m.state, m.minutes, !started); }
+  if (known || started) {
+    game.history = m.turns;
+    takePosition(m);
+    refresh();
+    syncClock();
+  }
+  if (m.over && !game.over) { endOnline(m.over.winner, m.over.why, m.over.by); refresh(); }
+}
+function takeSync(m) {
+  const { act } = m, mine = act.by === game.player;
+  if (!game.online || game.over || (act.pick && mine)) return; // a sua carta do Draft já está na tela
+  if (duelOpen()) skipDuel();
+  takePosition(m);
+  if (act.turn) { game.history.push(m.turn); showTurn(m.turn); tellNews(); } else refresh();
+  syncClock();
+  if (act.no) toast('Isso não valeu. O tabuleiro voltou para a posição certa.');
+  if (act.pick) callOut('foe', getPower(act.pick), 'O adversário escolheu');
+  if (!act.power) return;
+  const { id, path } = act.power;
+  if (!act.turn) sfx.power();
+  if (mine) showOwnPower(id, path, act.turn); else announcePower(id, path);
+}
+
+/** Pedir empate, ou aceitar o que o outro pediu. O pedido vale até quem o recebeu fazer o seu lance. */
+async function offerDraw() {
+  const { online } = game, name = game.sides[other(game.player)].name;
+  if (online.draw === 'mine') { toast(`Você já pediu empate. ${name} ainda não respondeu.`); return; }
+  const accept = online.draw === 'theirs';
+  if (!(await confirmBox(accept ? 'Aceitar o empate?' : 'Pedir empate?', accept ? `${name} pediu empate. A partida termina agora.` : `A partida empata se ${name} aceitar.`, { danger: false }))) return;
+  if (game.online !== online || game.over) return;
+  if (!room.link?.up) { toast('Espere a conexão voltar.'); return; }
+  if (accept && !online.draw) { toast('O pedido de empate não vale mais.'); return; }
+  if (online.draw === 'theirs' && online.host) { cutMatch(null, 'agree'); return; }
+  room.link.send({ t: 'draw', n: game.history.length });
+  online.draw ??= 'mine';
+  renderDrawButton();
+}
+function heardDraw({ n }) {
+  const { online } = game;
+  if (!online || game.over || n !== game.history.length || n < 3) return; // o tabuleiro já mudou: o pedido não vale mais
+  if (online.draw === 'mine') { if (online.host) cutMatch(null, 'agree'); return; } // os dois pediram
+  online.draw = 'theirs';
+  renderDrawButton();
+  sfx.click();
+  toast(`${friendName()} pediu empate. Se quiser, toque em Aceitar; se não, é só continuar jogando.`, 6000);
+}
+function renderDrawButton() {
+  const draw = game.online?.draw, b = $('#btn-agree');
+  $('#agree-text').textContent = draw === 'theirs' ? 'Aceitar' : draw ? 'Pedido' : 'Empate'; // no celular, só cabe uma palavra
+  b.title = draw === 'theirs' ? 'Aceitar o empate' : draw ? 'Empate pedido' : 'Empate combinado';
+  b.setAttribute('aria-label', b.title);
+  b.classList.toggle('is-asked', draw === 'theirs');
+}
+
+/** Como a partida acabou, contado para quem está vendo. by: o poder que deu o mate. */
+function verdict(winner, why, by) {
+  const foe = game.sides[other(game.player)].name, won = winner === game.player, how = by && getPower(by) ? ` com ${getPower(by).name}` : '';
+  return {
+    ...DRAW_TEXT,
+    checkmate: won ? `Xeque-mate${how}! Você venceu ${foe}.` : `Xeque-mate${how}. ${foe} encontrou o caminho até seu rei.`,
+    time: won ? `O tempo de ${foe} acabou. Você venceu.` : 'Seu tempo acabou.',
+    latedraw: 'O tempo acabou, mas o outro lado não tem peças para dar xeque-mate. Pela regra oficial, é empate.',
+    resign: won ? `${foe} desistiu. Você venceu.` : 'Você desistiu da partida.',
+    left: `${foe} saiu da partida. Você venceu.`,
+    lost: `A conexão com ${foe} caiu e não voltou. A partida acabou sem vencedor.`,
+    agree: 'Os dois jogadores concordaram com o empate.',
+  }[why] ?? '';
+}
+/** Fim da partida pela internet. O juiz decide e conta ao convidado. */
+function endOnline(winner, why, by = null) {
+  if (game.over) return;
+  Object.assign(game.online, { result: { winner, why, by }, draw: null, waiting: false });
+  if (game.online.host) room.link?.send({ t: 'over', winner, why, by });
+  endGame(winner, verdict(winner, why, by));
+}
+/** A partida acaba por fora do tabuleiro: tempo, desistência, empate combinado ou a saída de alguém. */
+function cutMatch(winner, why) {
+  if (!game.online || game.over) return;
+  while (closeTop()); // uma escolha que ficou aberta não vale mais
+  endOnline(winner, why);
+  refresh();
+}
+
+/** Os botões do fim da partida: revanche e volta para a sala, se o outro ainda estiver lá. */
+function renderAgain() {
+  const { link, friend, ready } = room, online = !!game.online, again = $('#btn-rematch'), name = friendName();
+  again.hidden = online && !friend;
+  again.disabled = online && (ready || !link?.up);
+  again.textContent = !online ? 'Revanche' : ready ? 'Revanche pedida' : friend?.ready ? 'Aceitar revanche' : 'Revanche';
+  $('#btn-result-room').hidden = !online || !link;
+  const rules = room.rules ?? save, changed = online && (modeOf(game.state) !== rules.mode || (game.clock?.minutes ?? 0) !== rules.minutes); // pelo dono, na sala
+  $('#result-again').textContent = !online ? '' : !friend ? 'Seu amigo já saiu.'
+    : friend.ready ? `${name} quer revanche${changed ? `: ${matchLabel(rules.mode, rules.minutes)}` : ''}.`
+      : friend.at === 'room' ? `${name} voltou para a sala, para mudar os poderes ou as regras.` : ready ? `Esperando ${name} aceitar.` : '';
+}
+
 // ---------------- Modo Draft: escolher um poder ----------------
+/** Quanto as cartas esperam antes de aparecer. Um portal leva mais tempo para ser visto. */
+const dealWait = (st) => (tripped(st) ? 1500 : 800);
 // view: 'wait' = você ainda está vendo o lance do bot; 'cards' = cartas na tela; 'peek' = olhando o tabuleiro
 const draft = { key: null, view: 'wait', timer: 0, ready: 0, hold: false };
 /** Deixa tudo pronto para outra partida. */
@@ -1067,7 +1473,7 @@ function renderDraft() {
   if (key !== draft.key) { // escolha nova: primeiro você vê o lance do bot. O seu relógio espera
     clearTimeout(draft.timer);
     Object.assign(draft, { key, view: 'wait', hold: true });
-    draft.timer = setTimeout(openDraft, tripped(game.state) ? 1500 : 800); // um portal leva mais tempo para ser visto
+    draft.timer = setTimeout(openDraft, dealWait(game.state));
   }
   box.hidden = draft.view !== 'cards' || game.viewPly !== null;
 }
@@ -1107,7 +1513,10 @@ $('#draft-cards').addEventListener('click', async (e) => {
   box.classList.remove('is-dealing');
   box.classList.add('is-leaving');
   card.classList.add('is-picked');
-  game.state = pick(game.state, card.dataset.draft);
+  const id = card.dataset.draft;
+  if (game.online?.host === false) room.link.send({ t: 'ask', n: game.state.turnNo, pick: id });
+  game.state = pick(game.state, id);
+  tellFriend({ pick: id, by: game.player });
   refresh();
   syncClock();
   sfx.power();
@@ -1119,6 +1528,7 @@ $('#draft-cards').addEventListener('click', async (e) => {
 async function activatePower(id) {
   if (game.targeting?.id === id) { cancelPower(); return; }
   if (game.over) return;
+  if (game.online && game.state.turn === game.player && !myTurn()) { if (!room.link?.up) toast('Espere a conexão voltar.'); return; }
   const status = game.thinking ? { ok: false, reason: 'Espere a sua vez.' } : powerStatus(game.state, game.player, id);
   if (!status.ok) {
     toast(`${getPower(id).name}: ${status.reason}`);
@@ -1176,25 +1586,32 @@ const pathText = (path) => path.map((x) => (typeof x === 'number' ? sqName(x) : 
 function applyPower(id, action, extra = '') {
   const p = getPower(id), target = pathText(action.path), where = p.secret ? 'alvo secreto' : target;
   const tell = (at) => [p.name, at].filter(Boolean).join(': ') + extra, note = tell(target), veiled = tell(where);
-  game.lastPower = { color: game.state.turn, id, where };
+  const used = { id, path: action.path }, by = game.state.turn;
+  game.lastPower = { color: by, id, where };
   if (p.free) {
     // não gasta turno: aplica o efeito e espera o lance normal
     game.state = action.state;
     game.freePower = { id, note, veiled };
     refresh();
     sfx.power();
+    tellFriend({ power: used, by });
     return false;
   }
   const lost = (st) => st.captured.w.length + st.captured.b.length;
-  commitTurn(action.state, { mark: action.mark, label: p.name, power: id, note, veiled, capture: lost(action.state) > lost(game.state) });
+  commitTurn(action.state, { mark: action.mark, label: p.name, power: id, note, veiled, used, capture: lost(action.state) > lost(game.state) });
   return true;
 }
 function executePower(id, action) {
+  if (game.online && !myTurn()) { refresh(); return; } // a partida pode ter mudado enquanto a pergunta estava aberta
+  if (game.online?.host === false) { endTargeting(); askHost({ power: { id, path: action.path } }); return; }
   const spent = applyPower(id, action);
-  callOut('you', getPower(id), 'Você usou');
-  board.pulse(action.path.filter((x) => typeof x === 'number').map(sqName));
+  showOwnPower(id, action.path, spent);
   if (spent) nextPlayer();
-  else if (id === 'coroacao') board.select(sqName(action.path[0])); // já mostra aonde ela vai como dama
+}
+function showOwnPower(id, path, spent) {
+  callOut('you', getPower(id), 'Você usou');
+  board.pulse(path.filter((x) => typeof x === 'number').map(sqName));
+  if (!spent && id === 'coroacao') board.select(sqName(path[0])); // já mostra aonde ela vai como dama
 }
 
 function endTargeting() {
@@ -1218,6 +1635,7 @@ function checkGameOver() {
   if (!result) return;
   const { power } = game.history.at(-1), by = power && !getPower(power).free ? ` com ${getPower(power).name}` : ''; // mate dado por um poder
   const winner = other(game.state.turn);
+  if (game.online) { endOnline(result === 'checkmate' ? winner : null, result, by && power); return; }
   if (result !== 'checkmate') endGame(null, DRAW_TEXT[result]);
   else if (game.local) endGame(winner, `Xeque-mate${by}! ${wins(winner)}`);
   else if (winner === game.player) endGame(winner, `Xeque-mate${by}! Você venceu o nível ${game.level.name}.`);
@@ -1241,13 +1659,15 @@ function endGame(winner, text) {
 
 function showResult(winner, text) {
   const up = winner ?? game.player, happy = winner && (game.local || winner === game.player); // na partida local, alguém sempre comemora
-  const title = !winner ? 'Empate' : game.local ? `${SIDE_NAME[winner]} vencem` : happy ? 'Vitória' : 'Derrota';
+  const title = game.online?.result?.why === 'lost' ? 'Partida interrompida' : !winner ? 'Empate' : game.local ? `${SIDE_NAME[winner]} vencem` : happy ? 'Vitória' : 'Derrota';
   $('#result-crest').innerHTML = `<img src="${pieceUrl(up, 'k')}" alt=""><img class="${winner ? 'is-fallen' : ''}" src="${pieceUrl(other(up), 'k')}" alt="">`;
-  $('#result-eyebrow').textContent = `${game.local ? 'Partida local' : game.level.name}${MODES[modeOf(game.state)].tag}${game.clock ? ` · ${game.clock.minutes} min` : ''} · ${plural(Math.ceil((game.history.length - 1) / 2), 'lance', 'lances')}`;
+  $('#result-eyebrow').textContent = `${game.local ? 'Partida local' : game.online ? 'Multiplayer' : game.level.name}${MODES[modeOf(game.state)].tag}${game.clock ? ` · ${game.clock.minutes} min` : ''} · ${plural(Math.ceil((game.history.length - 1) / 2), 'lance', 'lances')}`;
   const t = $('#result-title');
   t.textContent = title;
   t.className = `result-title ${happy ? 'win' : ''}`;
   $('#result-text').textContent = text;
+  if (game.online) game.online.shown = true;
+  renderAgain();
   $('#modal-result').hidden = false;
   happy ? sfx.win() : winner ? sfx.lose() : sfx.click();
 }
@@ -1257,10 +1677,11 @@ function renderStatus() {
   const check = myTurn() && inCheck(game.state);
   setStatus(game.over ? 'Partida encerrada'
     : game.thinking ? 'O bot está pensando…'
-      : !myTurn() ? (game.local ? 'Virando o tabuleiro…' : 'Vez do bot')
+      : !myTurn() ? (game.online ? (room.link?.up ? 'Vez do adversário' : 'Sem conexão') : game.local ? 'Virando o tabuleiro…' : 'Vez do bot')
         : choosing() ? 'Escolha um poder'
         : check ? 'Você está em xeque!'
           : game.freePower ? 'Agora faça seu lance' : game.local ? `Vez das ${SIDE_NAME[game.player].toLowerCase()}` : 'Sua vez', check);
+  renderDrawButton();
 }
 /** O texto aparece no painel e, em telas pequenas, na sua barra (que também avisa quando você está revendo). */
 function setStatus(text, warn = false) {
@@ -1466,6 +1887,14 @@ $('#btn-flip').addEventListener('click', () => { sfx.click(); board.setOrientati
 $('#btn-resign').addEventListener('click', async () => {
   if (game.over) return;
   const loser = game.player, winner = other(loser), them = army(loser);
+  if (game.online) {
+    const { online } = game;
+    if (!(await confirmBox('Desistir da partida?', `A vitória fica com ${game.sides[winner].name}.`)) || game.online !== online || game.over) return;
+    if (online.host) cutMatch(winner, 'resign');
+    else if (room.link?.up) room.link.send({ t: 'resign' });
+    else toast('Espere a conexão voltar.');
+    return;
+  }
   if (!(await confirmBox('Desistir da partida?', game.local ? `${them[0].toUpperCase()}${them.slice(1)} desistem, e ${army(winner)} vencem.` : 'O bot será declarado vencedor.'))) return;
   leaveMatch();
   endGame(winner, game.local ? `${game.sides[loser].name} desistiu. ${wins(winner)}` : 'Você desistiu da partida.');
@@ -1475,6 +1904,7 @@ $('#btn-resign').addEventListener('click', async () => {
 $('#btn-agree').addEventListener('click', async () => {
   if (game.over) return;
   if (game.history.length < 3) { toast('O empate só vale depois que cada lado fizer um lance.'); return; }
+  if (game.online) { offerDraw(); return; }
   if (!(await confirmBox('Empatar a partida?', 'Os dois jogadores precisam concordar.', { danger: false }))) return;
   leaveMatch();
   endGame(null, 'Os dois jogadores concordaram com o empate.');
@@ -1483,7 +1913,8 @@ $('#btn-agree').addEventListener('click', async () => {
 $('#btn-menu').addEventListener('click', () => { sfx.click(); quitMatch(); });
 /** Sair encerra a partida de vez. Por isso, se ela ainda está valendo, pergunta antes. */
 async function quitMatch() {
-  if (!game.over && !(await confirmBox('Sair da partida?', 'A partida acaba se você sair. Não dá para continuar depois.'))) return;
+  const text = game.online ? `Se você sair, a vitória fica com ${game.sides[other(game.player)].name}.` : 'A partida acaba se você sair. Não dá para continuar depois.';
+  if (!game.over && !(await confirmBox('Sair da partida?', text))) return;
   leaveMatch();
   show('menu');
 }
@@ -1493,7 +1924,10 @@ function leaveMatch() {
   if (game.thinking) bot.stop();
   setThinking(false);
 }
-$('#btn-rematch').addEventListener('click', () => (game.local ? startLocal : startGame)());
+$('#btn-rematch').addEventListener('click', () => {
+  if (game.online) { sfx.power(); setReady(true); } else (game.local ? startLocal : startGame)();
+});
+$('#btn-result-room').addEventListener('click', () => { sfx.click(); $('#modal-result').hidden = true; show('room'); });
 $('#btn-review').addEventListener('click', () => { $('#modal-result').hidden = true; });
 $('#btn-result-menu').addEventListener('click', () => { $('#modal-result').hidden = true; show('menu'); });
 

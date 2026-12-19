@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0a0b0f">
   <title>Xadrez Arcano</title>
-  <meta name="claude:search" content="Jogo de xadrez em português, contra o Stockfish ou com um amigo no mesmo aparelho. Você equipa poderes, como congelar uma peça ou erguer uma muralha, e joga no celular ou no computador. Visual escuro com detalhes dourados. Também conhecido como xadrez com poderes, chess game with powers.">
+  <meta name="claude:search" content="Jogo de xadrez em português, contra o Stockfish ou com um amigo, no mesmo aparelho ou pela internet. Você equipa poderes, como congelar uma peça ou erguer uma muralha, e joga no celular ou no computador. Visual escuro com detalhes dourados. Também conhecido como xadrez com poderes, chess game with powers.">
   <link rel="icon" href="assets/pieces/wN.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -149,6 +149,7 @@
           <h3>Criar uma sala</h3>
           <p>Você escolhe o modo e o tempo, e recebe um código para mandar ao seu amigo.</p>
           <button class="cta" id="room-new">Criar sala</button>
+          <p class="rooms__note" id="new-note" role="status"></p>
         </div>
       </section>
       <section class="rooms__half rooms__half--join">
@@ -171,18 +172,18 @@
   <section class="screen" id="screen-room" data-screen="room">
     <header class="screen__head">
       <button class="back-btn" data-back aria-label="Fechar a sala">←</button>
-      <h2 class="screen__title">Sua sala</h2>
+      <h2 class="screen__title" id="room-title">Sua sala</h2>
     </header>
     <div class="room">
       <section class="room__invite">
-        <p>Mande este código para o seu amigo:</p>
+        <p id="room-lead">Mande este código para o seu amigo:</p>
         <div class="code__tiles code__tiles--big" id="room-code" role="img"></div>
         <button class="ghost-btn" id="room-copy">Copiar código</button>
         <ul class="seats">
-          <li><img src="assets/pieces/wK.svg" alt=""><span id="room-you"></span><small>Na sala</small></li>
-          <li class="is-empty"><img src="assets/pieces/bK.svg" alt=""><span>Seu amigo</span><small>Esperando entrar</small></li>
+          <li id="seat-you"><i></i><span class="seat__name"></span><small></small></li>
+          <li id="seat-friend"><i></i><span class="seat__name"></span><small></small></li>
         </ul>
-        <p class="room__soon">As salas ainda não estão ligadas à internet. Por enquanto, ninguém consegue entrar com este código.</p>
+        <p class="room__note" id="room-note" role="status"></p>
       </section>
       <section class="room__rules">
         <div class="setup-block">
@@ -204,6 +205,7 @@
         </div>
       </section>
     </div>
+    <div class="start-bar"><button class="cta" id="room-start"></button></div>
   </section>
 
   <!-- ===================== TREINO COM BOT, PASSO 1: ADVERSÁRIO ===================== -->
@@ -398,7 +400,7 @@
         <div class="game__actions">
           <button class="ghost-btn" id="btn-draw" aria-pressed="false"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4.5L16.5 4l3.5 3.5L8.5 19z"/></svg> Marcar</button>
           <button class="ghost-btn" id="btn-flip" title="Virar tabuleiro"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4"/></svg> Virar</button>
-          <button class="ghost-btn" id="btn-agree" title="Empate combinado"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14"/></svg> Empate</button>
+          <button class="ghost-btn" id="btn-agree" title="Empate combinado"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14"/></svg> <span id="agree-text">Empate</span></button>
           <button class="ghost-btn" id="btn-resign"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V4h12l-3 4.5 3 4.5H6"/></svg> Desistir</button>
           <button class="ghost-btn" id="btn-menu"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg> Menu</button>
         </div>
@@ -446,8 +448,10 @@
       <p class="eyebrow" id="result-eyebrow">Fim de jogo</p>
       <h3 class="result-title" id="result-title">Vitória</h3>
       <p class="result-text" id="result-text"></p>
+      <p class="result-again" id="result-again" role="status"></p>
       <div class="modal__actions">
         <button class="cta" id="btn-rematch">Revanche</button>
+        <button class="ghost-btn" id="btn-result-room" hidden>Voltar à sala</button>
         <button class="ghost-btn" id="btn-review">Ver tabuleiro</button>
         <button class="ghost-btn" id="btn-result-menu">Menu</button>
       </div>
@@ -499,6 +503,9 @@
       </div>
     </div>
   </div>
+
+  <!-- multiplayer: a ligação com o outro jogador caiu -->
+  <div class="net" id="net" hidden><i aria-hidden="true"></i><span id="net-text" role="status"></span><b id="net-left" aria-hidden="true"></b></div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 

@@ -1,4 +1,4 @@
-// Um turno inteiro em forma de recado curto. É o que o bot responde e o que um jogador on-line vai mandar:
+// Um turno inteiro em forma de recado curto. É o que o bot responde. Um jogador on-line pede o mesmo, uma parte de cada vez (ver online.js):
 //   { pick, power: { id, path }, uci }
 //   pick:  o poder escolhido no Draft, se for hora de escolher
 //   power: o poder usado, com os alvos em path

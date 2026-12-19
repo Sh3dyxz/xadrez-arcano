@@ -11,6 +11,8 @@ import { LUCK, luckyDraws, stir } from '../js/chaos.js';
 import { OPTIONS, draftable, deal, pick, picksNext, turnsLeft } from '../js/draft.js';
 import { findPower, findMove, closeTurn, replay } from '../js/turns.js';
 import { CODE_LENGTH, newCode, cleanCode } from '../js/rooms.js';
+import { readMessage } from '../js/net.js';
+import { fairKit, judge, stateFor, turnFor } from '../js/online.js';
 import { Engine, EnginePool } from '../js/engine.js';
 import { Brain, priceOf } from '../js/brain.js';
 import { pickBotKit, holdValue } from '../js/power-values.js';
@@ -1064,6 +1066,46 @@ await test('partidas aleatórias, poderes dos dois lados, nos três modos: estad
     }
   }
   crew.close();
+});
+
+// ---------- partida pela internet ----------
+await test('on-line: o conjunto de poderes do convidado precisa caber nas regras', () => {
+  eq([[], ['recuo', 'vinganca', 'portal'], ['passo']].map(fairKit), [true, true, true]);
+  const over = ALL.filter((id) => id !== 'passo').slice(0, MAX_POINTS); yes(totalCost(over) > MAX_POINTS, 'o exemplo deveria passar dos pontos');
+  eq([over, ['passo', 'passo'], ['espelho'], [5], ['__proto__'], 'passo', null, undefined, {}].map(fairKit), Array(9).fill(false));
+});
+await test('on-line: o juiz só aceita o que a regra deixa, e só na vez do convidado', () => {
+  const st = newGame({ w: ['recuo'], b: [] });
+  eq(toUci(judge(st, 'w', { uci: 'e2e4' }).move), 'e2e4');
+  for (const bad of [{ uci: 'e2e5' }, { uci: 7 }, {}, { power: { id: 'recuo', path: [12, 4] } }, { power: { id: 'portal', path: [20, 21] } }, { power: 'recuo' }, { power: { id: 'constructor' } }, { pick: 'escudo' }]) eq(judge(st, 'w', bad), null, JSON.stringify(bad));
+  eq(judge(st, 'b', { uci: 'e7e5' }), null, 'fora da vez:');
+  const late = run(at('4k3/8/8/8/4P3/8/8/4K3 w - - 0 1'));
+  yes(judge(late, 'w', { power: { id: 'recuo', path: [sqIdx('e4'), sqIdx('e3')] } }).action, 'o Recuo deveria valer');
+  const after = use(late, 'recuo', 'e4-e3'); eq(judge(after, 'w', { power: { id: 'passo', path: [sqIdx('e3'), sqIdx('d3')] } }), null, 'dois poderes no mesmo turno:');
+});
+await test('on-line: no Draft, o convidado só escolhe uma das cartas que saíram, e antes de jogar', () => {
+  const st = { ...newGame(), draft: true, offer: { ids: ['escudo', 'passo', 'recuo'], lost: null } };
+  eq(judge(st, 'w', { pick: 'passo' }), { pick: 'passo' });
+  eq([judge(st, 'w', { pick: 'portal' }), judge(st, 'w', { uci: 'e2e4' }), judge(st, 'b', { pick: 'passo' })], [null, null, null]);
+});
+await test('on-line: o convidado não recebe a semente dos sorteios nem a peça da Vingança do outro', () => {
+  const base = { ...at('4k3/8/8/8/4P3/8/8/4K3 w - - 0 1'), seed: 99 }, st = use(base, 'vinganca', 'e4'), id = on(st, 'e4').id;
+  const theirs = stateFor(st, 'b'), own = stateFor(st, 'w');
+  eq([theirs.seed, own.seed, theirs.vengeances[0].piece, own.vengeances[0].piece], [undefined, undefined, null, id]);
+  eq([st.seed, st.vengeances[0].piece], [99, id], 'o original não muda:');
+  const luck = { ...st, events: [{ power: 'chaos', effect: 'vengeance', color: 'w', id, sq: sqIdx('e4') }, { power: 'chaos', effect: 'shield', color: 'w', id, sq: sqIdx('e4') }] };
+  eq(stateFor(luck, 'b').events.map((e) => e.sq), [null, sqIdx('e4')]); eq(stateFor(luck, 'w').events.map((e) => e.sq), [sqIdx('e4'), sqIdx('e4')]);
+  const h = { state: st, by: 'w', note: 'Vingança: e4', veiled: 'Vingança: alvo secreto' };
+  eq([turnFor(h, 'w').note, turnFor(h, 'b').note], ['Vingança: e4', 'Vingança: alvo secreto']); yes(!JSON.stringify(turnFor(h, 'b').state).includes('"seed"'), 'a semente vazou');
+});
+await test('on-line: a posição atravessa a ligação sem mudar o que dá para fazer', () => {
+  let st = { ...at('r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1'), seed: 5 };
+  for (const step of [['congelar', 'a8'], ['vinganca', 'h1']]) st = { ...use(st, ...step), powerThisTurn: false };
+  for (const color of ['w', 'b']) { const there = readMessage(JSON.stringify({ t: 'sync', state: stateFor(st, color) })).state; eq(ucis(there).sort(), ucis(st).sort()); eq(POWERS.map((p) => paths(there, p.id)), POWERS.map((p) => paths(st, p.id))); }
+});
+await test('on-line: um recado estranho é ignorado, e nenhum texto que chega pode virar HTML', () => {
+  eq([null, 5, 'oi', '[]', '{}', '{"t":1}', 'null', new ArrayBuffer(8)].map(readMessage), Array(8).fill(null));
+  eq(readMessage('{"t":"me","name":"<img src=x onerror=\\"a()\\">","l":[{"x":"&lt;b>"}]}'), { t: 'me', name: 'img src=x onerror=a()', l: [{ x: 'lt;b' }] });
 });
 
 if (stats.semVisao) results.push({ name: `posições sem tradução: ${stats.semVisao}`, ok: stats.semVisao < stats.turnos / 100 });

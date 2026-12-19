@@ -1,5 +1,4 @@
-// As salas do multiplayer. Por enquanto só existem os códigos: nada aqui fala com a internet ainda, e por isso
-// nenhuma sala abre de verdade. As telas (main.js) já estão prontas para quando essa parte chegar.
+// Os códigos das salas do multiplayer. A ligação entre os dois navegadores fica em net.js.
 
 /** Quantas letras tem o código de uma sala. */
 export const CODE_LENGTH = 5;
